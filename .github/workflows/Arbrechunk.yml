@@ -1,4 +1,4 @@
-name: Positions des chunks (diagnostic, ne modifie rien)
+name: Longueurs des chunks (diagnostic, ne modifie rien)
 on:
   workflow_dispatch:
     inputs:
@@ -54,7 +54,7 @@ jobs:
             echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip)."
             exit 1
           fi
-      - name: Positions des chunks
+      - name: Longueurs des chunks
         env:
           NAME_FILTER: ${{ inputs.name_filter }}
         run: |
@@ -150,57 +150,21 @@ jobs:
                       die('enfant illisible')
                   res.append(cgo)
               return res
-          # ---------- positions (compact) ----------
-          def pos_of(go):
-              try:
-                  p = read_obj(transform_of(go)).m_LocalPosition
-                  return '(x=%.0f y=%.0f z=%.0f)' % (p.x, p.y, p.z)
-              except Exception:
-                  return '(pos ?)'
-          def active_of(go):
-              try:
-                  return bool(read_obj(go).m_IsActive)
-              except Exception:
-                  return True
-          def leaf_name(low):
-              return low.startswith(('coin', 'curve', 'pickupparent')) or low in ('in', 'out')
-          def dump(go, depth, maxd, out, budget):
-              if budget[0] <= 0:
-                  return
-              budget[0] -= 1
-              nm = name_of(go)
-              out.append('  ' * depth + '- ' + nm + ' ' + pos_of(go) + ('' if active_of(go) else ' [INACTIF]'))
-              if leaf_name(nm.lower()) or depth >= maxd:
-                  return
-              kids = children_of(go)
-              i = 0
-              while i < len(kids):
-                  knm = name_of(kids[i])
-                  j = i
-                  if knm.startswith('Coin (Single)'):
-                      while j + 1 < len(kids) and name_of(kids[j + 1]) == knm:
-                          j += 1
-                      if j > i:
-                          out.append('  ' * (depth + 1) + '- %s x%d' % (knm, j - i + 1))
-                          i = j + 1
-                          continue
-                  dump(kids[i], depth + 1, maxd, out, budget)
-                  i += 1
-          KEYS2 = ('train', 'moving', 'ramp', 'lightsignal', 'blocker', 'coin')
-          def count(go, acc, budget):
-              if budget[0] <= 0:
-                  return
-              budget[0] -= 1
-              low = name_of(go).lower()
-              for k in KEYS2:
-                  if k in low:
-                      acc[k] += 1
-              if leaf_name(low):
-                  return
-              for c in children_of(go):
-                  count(c, acc, budget)
-          MAXD = 6
-          all_names, chunk_gos = [], []
+          # ---------- donnees brutes des scripts (longueurs / distances) ----------
+          CH = ('default_epic', 'bonus_short', 'bonus_long', '1_track_end', 'default_ramp_1', 'train_tops_moving')
+          SE = ('epic', 'bonus_short', 'bonus_long', 'train_tops_moving')
+          def words(raw, start, maxw):
+              res = []
+              for q in range(start, min(len(raw) - 3, start + 4 * maxw), 4):
+                  i = struct.unpack_from('<i', raw, q)[0]
+                  f = struct.unpack_from('<f', raw, q)[0]
+                  sf = ('%.2f' % f) if (f == f and 1e-3 < abs(f) < 1e7) else '-'
+                  res.append('  +%3d : int=%-12d float=%s' % (q, i, sf))
+              return res
+          def header_end(raw):
+              n = struct.unpack_from('<i', raw, 28)[0]
+              return 32 + ((n + 3) & ~3)
+          out_lines = []
           for pid, o in objs.items():
               if o.type.name != 'GameObject':
                   continue
@@ -208,36 +172,34 @@ jobs:
                   nm = o.peek_name()
               except Exception:
                   continue
-              if re.match(r'(?i)route_?chunk', nm):
-                  all_names.append(nm)
-                  if not FILT or FILT in nm.lower():
-                      chunk_gos.append((nm, o))
-          chunk_gos.sort(key=lambda x: x[0].lower())
-          all_names.sort(key=str.lower)
-          print('chunks au total :', len(all_names), '| retenus :', len(chunk_gos))
-          summary, bodies = [], []
-          for i, (nm, go) in enumerate(chunk_gos):
+              low = nm.lower()
+              kind = None
+              if re.match(r'(?i)route_?chunk', nm) and any(k in low for k in CH):
+                  kind = 'CHUNK'
+              elif re.match(r'(?i)route_?section', nm) and not re.match(r'(?i)route_?section_?group', nm) and any(k in low for k in SE):
+                  kind = 'SECTION'
+              if not kind:
+                  continue
               try:
-                  acc = {k: 0 for k in KEYS2}
-                  count(go, acc, [3000])
-                  lines = []
-                  dump(go, 1, MAXD, lines, [600])
-                  summary.append('%s | ' % nm + ' '.join('%s=%d' % (k, acc[k]) for k in KEYS2))
-                  bodies.append('=== %s (pathID %d)\n' % (nm, go.path_id) + '\n'.join(lines) + '\n')
-              except RuntimeError as e:
-                  summary.append('%s | illisible (%s)' % (nm, e))
-              if (i + 1) % 10 == 0:
-                  print('  %d / %d' % (i + 1, len(chunk_gos)))
-          with open('out/chunks_positions.txt', 'w', encoding='utf-8') as w:
-              w.write('# RESUME : nom | nombre de noeuds contenant : train moving ramp lightsignal blocker coin\n')
-              w.write('# (x = gauche/droite, y = hauteur, z = avant/arriere) - filtre : %r\n\n' % FILT)
-              w.write('\n'.join(summary) + '\n\n\n# DETAIL\n\n')
-              w.write('\n'.join(bodies))
-          print('ecrit : out/chunks_positions.txt')
+                  monos = [c for tname, c in comp_list(read_obj(o)) if tname == 'MonoBehaviour']
+                  if len(monos) != 1:
+                      continue
+                  raw = monos[0].get_raw_data()
+                  t = read_obj(transform_of(o)).m_LocalPosition
+                  out_lines.append('=== %s %s (pathID %d) taille=%d octets, Transform racine z=%.1f' % (kind, nm, pid, len(raw), t.z))
+                  out_lines += words(raw, header_end(raw), 60)
+                  out_lines.append('')
+              except Exception as e:
+                  out_lines.append('=== %s %s : illisible (%r)\n' % (kind, nm, e))
+          os.makedirs('out', exist_ok=True)
+          with open('out/chunk_lengths.txt', 'w', encoding='utf-8') as w:
+              w.write('# Donnees brutes (apres l\'en-tete) : int et float pour chaque mot de 4 octets\n\n')
+              w.write('\n'.join(out_lines) + '\n')
+          print('ecrit : out/chunk_lengths.txt,', len([l for l in out_lines if l.startswith('===')]), 'objets')
           PYEOF
           python3 tree.py
           ls -la out
       - uses: actions/upload-artifact@v5
         with:
-          name: chunks-positions
-          path: out/chunks_positions.txt
+          name: chunk-lengths
+          path: out/chunk_lengths.txt
