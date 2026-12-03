@@ -1,4 +1,4 @@
-name: Arborescence des chunks (diagnostic, ne modifie rien)
+name: Positions des chunks (diagnostic, ne modifie rien)
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +13,7 @@ on:
       name_filter:
         description: "Garder les chunks dont le nom contient ce mot (vide = tous, plus long)"
         required: false
-        default: "train"
+        default: "train_tops_moving"
 permissions:
   contents: read
 jobs:
@@ -54,7 +54,7 @@ jobs:
             echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip)."
             exit 1
           fi
-      - name: Arborescence des chunks
+      - name: Positions des chunks
         env:
           NAME_FILTER: ${{ inputs.name_filter }}
         run: |
@@ -150,8 +150,28 @@ jobs:
                       die('enfant illisible')
                   res.append(cgo)
               return res
-          # ---------- liste des chunks et des sections ----------
-          chunk_gos, section_gos = [], []
+          # ---------- positions ----------
+          def pos_of(go):
+              try:
+                  p = read_obj(transform_of(go)).m_LocalPosition
+                  return '(x=%.1f y=%.1f z=%.1f)' % (p.x, p.y, p.z)
+              except Exception:
+                  return '(pos ?)'
+          def active_of(go):
+              try:
+                  return bool(read_obj(go).m_IsActive)
+              except Exception:
+                  return True
+          def dump(go, depth, maxd, out, budget):
+              if budget[0] <= 0:
+                  return
+              budget[0] -= 1
+              out.append('  ' * depth + '- ' + name_of(go) + ' ' + pos_of(go) + ('' if active_of(go) else ' [INACTIF]'))
+              if depth < maxd:
+                  for c in children_of(go):
+                      dump(c, depth + 1, maxd, out, budget)
+          MAXD = 6
+          all_names, chunk_gos = [], []
           for pid, o in objs.items():
               if o.type.name != 'GameObject':
                   continue
@@ -160,93 +180,30 @@ jobs:
               except Exception:
                   continue
               if re.match(r'(?i)route_?chunk', nm):
+                  all_names.append(nm)
                   if not FILT or FILT in nm.lower():
                       chunk_gos.append((nm, o))
-              elif re.match(r'(?i)route_?section', nm) and not re.match(r'(?i)route_?section_?group', nm):
-                  section_gos.append((nm, o))
           chunk_gos.sort(key=lambda x: x[0].lower())
-          print('chunks retenus :', len(chunk_gos), '| sections :', len(section_gos))
-          # ---------- arborescence + comptage ----------
-          def walk_count(go, acc, budget):
-              if budget[0] <= 0:
-                  return
-              budget[0] -= 1
-              nm = name_of(go).lower()
-              for k in KEYS:
-                  if k in nm:
-                      acc[k] += 1
-              for c in children_of(go):
-                  walk_count(c, acc, budget)
-          def tree_lines(go, depth, maxd, out):
-              groups, order = {}, []
-              for k in children_of(go):
-                  nm = name_of(k)
-                  if nm not in groups:
-                      groups[nm] = [0, k]
-                      order.append(nm)
-                  groups[nm][0] += 1
-              for nm in order:
-                  n, k = groups[nm]
-                  out.append('  ' * depth + '- ' + nm + (' (x%d)' % n if n > 1 else ''))
-                  if depth < maxd:
-                      tree_lines(k, depth + 1, maxd, out)
-          chunk_info = {}
-          chunk_mono = {}
-          for i, (nm, go) in enumerate(chunk_gos):
-              try:
-                  acc = {k: 0 for k in KEYS}
-                  walk_count(go, acc, [1500])
-                  lines = []
-                  tree_lines(go, 1, 4, lines)
-                  chunk_info[nm] = (go.path_id, acc, lines)
-                  for tname, o in comp_list(read_obj(go)):
-                      if tname == 'MonoBehaviour':
-                          chunk_mono[o.path_id] = nm
-              except RuntimeError as e:
-                  chunk_info[nm] = (go.path_id, None, ['  (illisible : %s)' % e])
-              if (i + 1) % 25 == 0:
-                  print('  %d / %d chunks' % (i + 1, len(chunk_gos)))
-          # ---------- section -> chunks (pointeurs retrouves dans les donnees du script) ----------
-          chunk_to_sections = {}
-          for nm, go in section_gos:
-              try:
-                  monos = [o for tname, o in comp_list(read_obj(go)) if tname == 'MonoBehaviour']
-                  if len(monos) != 1:
-                      continue
-                  raw = monos[0].get_raw_data()
-              except Exception:
-                  continue
-              found = set()
-              for q in range(32, len(raw) - 11, 4):
-                  f = struct.unpack_from('<i', raw, q)[0]
-                  pid = struct.unpack_from('<q', raw, q + 4)[0]
-                  if f == 0 and pid in chunk_mono:
-                      found.add(chunk_mono[pid])
-              for c in found:
-                  chunk_to_sections.setdefault(c, []).append(nm)
-          # ---------- ecriture ----------
-          def key(nm):
-              acc = chunk_info[nm][1]
-              return (-(acc['train'] if acc else 0), nm.lower())
-          order = sorted(chunk_info, key=key)
-          with open('out/chunks_tree.txt', 'w', encoding='utf-8') as w:
-              w.write('# RESUME (tries par nombre de noeuds "train", decroissant)\n')
-              w.write('# nom | train / coin / ramp | sections qui utilisent ce chunk\n\n')
-              for nm in order:
-                  pid, acc, lines = chunk_info[nm]
-                  c = ('%d / %d / %d' % (acc['train'], acc['coin'], acc['ramp'])) if acc else 'illisible'
-                  w.write('%s | %s | %s\n' % (nm, c, ', '.join(sorted(chunk_to_sections.get(nm, []))) or '?'))
-              w.write('\n\n# ARBORESCENCES (4 niveaux, doublons regroupes)\n')
-              for nm in order:
-                  pid, acc, lines = chunk_info[nm]
-                  w.write('\n=== %s (GameObject pathID %d)\n' % (nm, pid))
-                  w.write('\n'.join(lines) + '\n')
-          print('ecrit : out/chunks_tree.txt,', len(chunk_info), 'chunks')
+          all_names.sort(key=str.lower)
+          print('chunks au total :', len(all_names), '| retenus :', len(chunk_gos))
+          with open('out/chunks_positions.txt', 'w', encoding='utf-8') as w:
+              w.write('# POSITIONS LOCALES (x = gauche/droite, y = hauteur, z = avant/arriere) - profondeur %d\n' % MAXD)
+              w.write('# filtre : %r\n\n' % FILT)
+              for nm, go in chunk_gos:
+                  w.write('=== %s (pathID %d)\n' % (nm, go.path_id))
+                  try:
+                      lines = []
+                      dump(go, 1, MAXD, lines, [3000])
+                      w.write('\n'.join(lines) + '\n\n')
+                  except RuntimeError as e:
+                      w.write('  (illisible : %s)\n\n' % e)
+              w.write('\n# TOUS LES CHUNKS DU JEU (%d)\n' % len(all_names))
+              w.write('\n'.join(all_names) + '\n')
+          print('ecrit : out/chunks_positions.txt')
           PYEOF
           python3 tree.py
           ls -la out
-          head -n 30 out/chunks_tree.txt
       - uses: actions/upload-artifact@v5
         with:
-          name: chunks-tree
-          path: out/chunks_tree.txt
+          name: chunks-positions
+          path: out/chunks_positions.txt
