@@ -1,0 +1,252 @@
+name: Arborescence des chunks (diagnostic, ne modifie rien)
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Lien direct de l'IPA (laisser vide si tu utilises release_tag)"
+        required: false
+        default: ""
+      release_tag:
+        description: "Tag d'une Release de ce depot qui contient l'IPA (marche meme en prive)"
+        required: false
+        default: ""
+      name_filter:
+        description: "Garder les chunks dont le nom contient ce mot (vide = tous, plus long)"
+        required: false
+        default: "train"
+permissions:
+  contents: read
+jobs:
+  tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Recuperer l'IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_URL: ${{ inputs.ipa_url }}
+          REL_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ -n "$REL_TAG" ]; then
+            gh release download "$REL_TAG" --repo "${{ github.repository }}" --pattern '*.ipa' --output game.ipa
+          elif [ -n "$IPA_URL" ]; then
+            URL="$IPA_URL"
+            case "$URL" in
+              *dropbox.com*) URL=$(echo "$URL" | sed -E 's/[?&]dl=0//; s/[?&]raw=1//'); case "$URL" in *\?*) URL="$URL&dl=1";; *) URL="$URL?dl=1";; esac ;;
+              *mediafire.com/*)
+                echo "MediaFire detecte : recherche du lien direct"
+                curl -sL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36" "$URL" -o page.html
+                D=$(grep -oE 'data-scrambled-url="[^"]+"' page.html | head -1 | sed -E 's/.*="([^"]+)"/\1/' | base64 -d 2>/dev/null || true)
+                [ -z "$D" ] && D=$(grep -oE 'https://download[0-9]*\.mediafire\.com/[^"'"'"' <>]+' page.html | head -1)
+                if [ -z "$D" ]; then echo "Lien MediaFire non resolu (debut de la page ci-dessous). Utilise une Release GitHub ou Dropbox."; head -c 400 page.html; echo; exit 1; fi
+                echo "Lien direct MediaFire trouve : ${D%%\?*}"
+                URL="$D" ;;
+            esac
+            echo "Telechargement depuis : ${URL%%\?*}"
+            curl -L --fail -A "Mozilla/5.0" -o game.ipa "$URL"
+          elif [ -f game.ipa ]; then
+            echo "game.ipa trouve dans le depot"
+          else
+            echo "Aucun IPA : renseigne ipa_url ou release_tag"; exit 1
+          fi
+          ls -la game.ipa
+          if [ "$(head -c 2 game.ipa)" != "PK" ]; then
+            echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip)."
+            exit 1
+          fi
+      - name: Arborescence des chunks
+        env:
+          NAME_FILTER: ${{ inputs.name_filter }}
+        run: |
+          pip install UnityPy
+          mkdir -p out
+          cat > tree.py <<'PYEOF'
+          import UnityPy, zipfile, os, re, sys, struct
+          FILT = os.environ.get('NAME_FILTER', '').strip().lower()
+          KEYS = ('train', 'coin', 'ramp')
+          def fatal(msg):
+              sys.exit('ERREUR : ' + msg)
+          def die(msg):
+              raise RuntimeError(msg)
+          z = zipfile.ZipFile('game.ipa')
+          plist = [n for n in z.namelist() if re.match(r'Payload/[^/]+\.app/Info\.plist$', n)][0]
+          base = plist[:-len('Info.plist')]
+          names = z.namelist()
+          member_direct = base + 'Data/resources.assets'
+          member_bundle = base + 'Data/data.unity3d'
+          if member_direct in names:
+              member, in_bundle = member_direct, False
+          elif member_bundle in names:
+              member, in_bundle = member_bundle, True
+          else:
+              fatal('ni Data/resources.assets ni Data/data.unity3d dans l\'IPA')
+          os.makedirs('tm', exist_ok=True)
+          z.extract(member, 'tm')
+          path = os.path.join('tm', member)
+          def pick_resources(env_):
+              cands = [a for a in (getattr(env_, 'assets', None) or []) if hasattr(a, 'objects')]
+              if not in_bundle:
+                  return cands[0] if cands else getattr(env_, 'file', None)
+              for a in cands:
+                  if str(getattr(a, 'name', '') or '').endswith('resources.assets'):
+                      return a
+              for a in cands:
+                  try:
+                      r = a.objects.get(9417)
+                      if r is not None and r.type.name == 'GameObject' and r.peek_name() == 'DefaultRoute':
+                          return a
+                  except Exception:
+                      pass
+              return None
+          env = UnityPy.load(path)
+          af = pick_resources(env)
+          if af is None or not hasattr(af, 'objects'):
+              fatal('resources.assets introuvable / illisible')
+          objs = af.objects
+          print('resources.assets :', len(objs), 'objets')
+          def deref(pp):
+              for nm in ('deref', 'get_obj'):
+                  f = getattr(pp, nm, None)
+                  if f:
+                      try:
+                          r = f()
+                          if r is not None:
+                              return r
+                      except Exception:
+                          pass
+              return None
+          def read_obj(o):
+              try:
+                  return o.read()
+              except Exception as e:
+                  die('lecture impossible (%r)' % (e,))
+          def comp_list(go):
+              res = []
+              comps = getattr(go, 'm_Components', None)
+              if comps is None:
+                  comps = getattr(go, 'm_Component', [])
+              for c in comps:
+                  pp = getattr(c, 'component', c)
+                  o = deref(pp)
+                  if o is None:
+                      die('composant illisible')
+                  res.append((o.type.name, o))
+              return res
+          def name_of(go_reader):
+              return read_obj(go_reader).m_Name
+          def transform_of(go_reader):
+              for tname, o in comp_list(read_obj(go_reader)):
+                  if tname in ('Transform', 'RectTransform'):
+                      return o
+              die('pas de Transform')
+          def children_of(go_reader):
+              t = read_obj(transform_of(go_reader))
+              res = []
+              for ch in t.m_Children:
+                  cto = deref(ch)
+                  ct = read_obj(cto) if cto is not None else None
+                  cgo = deref(ct.m_GameObject) if ct is not None else None
+                  if cgo is None:
+                      die('enfant illisible')
+                  res.append(cgo)
+              return res
+          # ---------- liste des chunks et des sections ----------
+          chunk_gos, section_gos = [], []
+          for pid, o in objs.items():
+              if o.type.name != 'GameObject':
+                  continue
+              try:
+                  nm = o.peek_name()
+              except Exception:
+                  continue
+              if re.match(r'(?i)route_?chunk', nm):
+                  if not FILT or FILT in nm.lower():
+                      chunk_gos.append((nm, o))
+              elif re.match(r'(?i)route_?section', nm) and not re.match(r'(?i)route_?section_?group', nm):
+                  section_gos.append((nm, o))
+          chunk_gos.sort(key=lambda x: x[0].lower())
+          print('chunks retenus :', len(chunk_gos), '| sections :', len(section_gos))
+          # ---------- arborescence + comptage ----------
+          def walk_count(go, acc, budget):
+              if budget[0] <= 0:
+                  return
+              budget[0] -= 1
+              nm = name_of(go).lower()
+              for k in KEYS:
+                  if k in nm:
+                      acc[k] += 1
+              for c in children_of(go):
+                  walk_count(c, acc, budget)
+          def tree_lines(go, depth, maxd, out):
+              groups, order = {}, []
+              for k in children_of(go):
+                  nm = name_of(k)
+                  if nm not in groups:
+                      groups[nm] = [0, k]
+                      order.append(nm)
+                  groups[nm][0] += 1
+              for nm in order:
+                  n, k = groups[nm]
+                  out.append('  ' * depth + '- ' + nm + (' (x%d)' % n if n > 1 else ''))
+                  if depth < maxd:
+                      tree_lines(k, depth + 1, maxd, out)
+          chunk_info = {}
+          chunk_mono = {}
+          for i, (nm, go) in enumerate(chunk_gos):
+              try:
+                  acc = {k: 0 for k in KEYS}
+                  walk_count(go, acc, [1500])
+                  lines = []
+                  tree_lines(go, 1, 4, lines)
+                  chunk_info[nm] = (go.path_id, acc, lines)
+                  for tname, o in comp_list(read_obj(go)):
+                      if tname == 'MonoBehaviour':
+                          chunk_mono[o.path_id] = nm
+              except RuntimeError as e:
+                  chunk_info[nm] = (go.path_id, None, ['  (illisible : %s)' % e])
+              if (i + 1) % 25 == 0:
+                  print('  %d / %d chunks' % (i + 1, len(chunk_gos)))
+          # ---------- section -> chunks (pointeurs retrouves dans les donnees du script) ----------
+          chunk_to_sections = {}
+          for nm, go in section_gos:
+              try:
+                  monos = [o for tname, o in comp_list(read_obj(go)) if tname == 'MonoBehaviour']
+                  if len(monos) != 1:
+                      continue
+                  raw = monos[0].get_raw_data()
+              except Exception:
+                  continue
+              found = set()
+              for q in range(32, len(raw) - 11, 4):
+                  f = struct.unpack_from('<i', raw, q)[0]
+                  pid = struct.unpack_from('<q', raw, q + 4)[0]
+                  if f == 0 and pid in chunk_mono:
+                      found.add(chunk_mono[pid])
+              for c in found:
+                  chunk_to_sections.setdefault(c, []).append(nm)
+          # ---------- ecriture ----------
+          def key(nm):
+              acc = chunk_info[nm][1]
+              return (-(acc['train'] if acc else 0), nm.lower())
+          order = sorted(chunk_info, key=key)
+          with open('out/chunks_tree.txt', 'w', encoding='utf-8') as w:
+              w.write('# RESUME (tries par nombre de noeuds "train", decroissant)\n')
+              w.write('# nom | train / coin / ramp | sections qui utilisent ce chunk\n\n')
+              for nm in order:
+                  pid, acc, lines = chunk_info[nm]
+                  c = ('%d / %d / %d' % (acc['train'], acc['coin'], acc['ramp'])) if acc else 'illisible'
+                  w.write('%s | %s | %s\n' % (nm, c, ', '.join(sorted(chunk_to_sections.get(nm, []))) or '?'))
+              w.write('\n\n# ARBORESCENCES (4 niveaux, doublons regroupes)\n')
+              for nm in order:
+                  pid, acc, lines = chunk_info[nm]
+                  w.write('\n=== %s (GameObject pathID %d)\n' % (nm, pid))
+                  w.write('\n'.join(lines) + '\n')
+          print('ecrit : out/chunks_tree.txt,', len(chunk_info), 'chunks')
+          PYEOF
+          python3 tree.py
+          ls -la out
+          head -n 30 out/chunks_tree.txt
+      - uses: actions/upload-artifact@v5
+        with:
+          name: chunks-tree
+          path: out/chunks_tree.txt
