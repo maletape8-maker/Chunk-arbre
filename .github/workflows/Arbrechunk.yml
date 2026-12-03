@@ -13,7 +13,7 @@ on:
       name_filter:
         description: "Garder les chunks dont le nom contient ce mot (vide = tous, plus long)"
         required: false
-        default: "train_tops_moving"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -150,11 +150,11 @@ jobs:
                       die('enfant illisible')
                   res.append(cgo)
               return res
-          # ---------- positions ----------
+          # ---------- positions (compact) ----------
           def pos_of(go):
               try:
                   p = read_obj(transform_of(go)).m_LocalPosition
-                  return '(x=%.1f y=%.1f z=%.1f)' % (p.x, p.y, p.z)
+                  return '(x=%.0f y=%.0f z=%.0f)' % (p.x, p.y, p.z)
               except Exception:
                   return '(pos ?)'
           def active_of(go):
@@ -162,14 +162,43 @@ jobs:
                   return bool(read_obj(go).m_IsActive)
               except Exception:
                   return True
+          def leaf_name(low):
+              return low.startswith(('coin', 'curve', 'pickupparent')) or low in ('in', 'out')
           def dump(go, depth, maxd, out, budget):
               if budget[0] <= 0:
                   return
               budget[0] -= 1
-              out.append('  ' * depth + '- ' + name_of(go) + ' ' + pos_of(go) + ('' if active_of(go) else ' [INACTIF]'))
-              if depth < maxd:
-                  for c in children_of(go):
-                      dump(c, depth + 1, maxd, out, budget)
+              nm = name_of(go)
+              out.append('  ' * depth + '- ' + nm + ' ' + pos_of(go) + ('' if active_of(go) else ' [INACTIF]'))
+              if leaf_name(nm.lower()) or depth >= maxd:
+                  return
+              kids = children_of(go)
+              i = 0
+              while i < len(kids):
+                  knm = name_of(kids[i])
+                  j = i
+                  if knm.startswith('Coin (Single)'):
+                      while j + 1 < len(kids) and name_of(kids[j + 1]) == knm:
+                          j += 1
+                      if j > i:
+                          out.append('  ' * (depth + 1) + '- %s x%d' % (knm, j - i + 1))
+                          i = j + 1
+                          continue
+                  dump(kids[i], depth + 1, maxd, out, budget)
+                  i += 1
+          KEYS2 = ('train', 'moving', 'ramp', 'lightsignal', 'blocker', 'coin')
+          def count(go, acc, budget):
+              if budget[0] <= 0:
+                  return
+              budget[0] -= 1
+              low = name_of(go).lower()
+              for k in KEYS2:
+                  if k in low:
+                      acc[k] += 1
+              if leaf_name(low):
+                  return
+              for c in children_of(go):
+                  count(c, acc, budget)
           MAXD = 6
           all_names, chunk_gos = [], []
           for pid, o in objs.items():
@@ -186,19 +215,24 @@ jobs:
           chunk_gos.sort(key=lambda x: x[0].lower())
           all_names.sort(key=str.lower)
           print('chunks au total :', len(all_names), '| retenus :', len(chunk_gos))
+          summary, bodies = [], []
+          for i, (nm, go) in enumerate(chunk_gos):
+              try:
+                  acc = {k: 0 for k in KEYS2}
+                  count(go, acc, [3000])
+                  lines = []
+                  dump(go, 1, MAXD, lines, [600])
+                  summary.append('%s | ' % nm + ' '.join('%s=%d' % (k, acc[k]) for k in KEYS2))
+                  bodies.append('=== %s (pathID %d)\n' % (nm, go.path_id) + '\n'.join(lines) + '\n')
+              except RuntimeError as e:
+                  summary.append('%s | illisible (%s)' % (nm, e))
+              if (i + 1) % 10 == 0:
+                  print('  %d / %d' % (i + 1, len(chunk_gos)))
           with open('out/chunks_positions.txt', 'w', encoding='utf-8') as w:
-              w.write('# POSITIONS LOCALES (x = gauche/droite, y = hauteur, z = avant/arriere) - profondeur %d\n' % MAXD)
-              w.write('# filtre : %r\n\n' % FILT)
-              for nm, go in chunk_gos:
-                  w.write('=== %s (pathID %d)\n' % (nm, go.path_id))
-                  try:
-                      lines = []
-                      dump(go, 1, MAXD, lines, [3000])
-                      w.write('\n'.join(lines) + '\n\n')
-                  except RuntimeError as e:
-                      w.write('  (illisible : %s)\n\n' % e)
-              w.write('\n# TOUS LES CHUNKS DU JEU (%d)\n' % len(all_names))
-              w.write('\n'.join(all_names) + '\n')
+              w.write('# RESUME : nom | nombre de noeuds contenant : train moving ramp lightsignal blocker coin\n')
+              w.write('# (x = gauche/droite, y = hauteur, z = avant/arriere) - filtre : %r\n\n' % FILT)
+              w.write('\n'.join(summary) + '\n\n\n# DETAIL\n\n')
+              w.write('\n'.join(bodies))
           print('ecrit : out/chunks_positions.txt')
           PYEOF
           python3 tree.py
