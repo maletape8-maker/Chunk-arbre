@@ -1,4 +1,4 @@
-name: Arborescence des chunks (diagnostic, ne modifie rien)
+name: Recherche barrieres closed/open + arborescence (diagnostic, ne modifie rien)
 on:
   workflow_dispatch:
     inputs:
@@ -257,6 +257,60 @@ jobs:
                   w.write('\n=== %s (GameObject pathID %d)\n' % (nm, pid))
                   w.write('\n'.join(lines) + '\n')
           print('ecrit : out/chunks_tree.txt,', len(chunk_info), 'chunks')
+
+          # ---------- RECHERCHE barriere / closed / open / gate (tous niveaux, tout le jeu) ----------
+          RX = re.compile(r'(?i)barri|closed|close|open|gate|blocker|obstacle')
+          DEEP = ('tunnel', 'tutorial', 'bonus_short', 'bonus_long', 'epic_various', 'short_1_track', '1_track_start')
+          def walk_paths(go, path, acc, budget):
+              if budget[0] <= 0:
+                  return
+              budget[0] -= 1
+              nm = name_of(go)
+              p = path + [nm]
+              if RX.search(nm):
+                  k = ' > '.join(p)
+                  acc[k] = acc.get(k, 0) + 1
+              for c in children_of(go):
+                  walk_paths(c, p, acc, budget)
+          glob = {}
+          for pid, o in objs.items():
+              if o.type.name != 'GameObject':
+                  continue
+              try:
+                  nm = o.peek_name()
+              except Exception:
+                  continue
+              if RX.search(nm):
+                  glob.setdefault(nm, []).append(pid)
+          with open('out/barrieres_search.txt', 'w', encoding='utf-8') as w:
+              w.write('# A) TOUS LES GameObjects du jeu dont le nom contient barri/close/closed/open/gate/blocker/obstacle\n')
+              w.write('# nom | nombre | pathIDs (5 premiers)\n\n')
+              for nm in sorted(glob, key=str.lower):
+                  w.write('%s | %d | %s\n' % (nm, len(glob[nm]), ', '.join(str(x) for x in glob[nm][:5])))
+              w.write('\n\n# B) CHEMINS COMPLETS dans chaque chunk (tous niveaux)\n')
+              for nm in order:
+                  go = [g for n2, g in chunk_gos if n2 == nm][0]
+                  acc = {}
+                  try:
+                      walk_paths(go, [], acc, [6000])
+                  except RuntimeError as e:
+                      acc['(illisible : %s)' % e] = 1
+                  if acc:
+                      w.write('\n=== %s\n' % nm)
+                      for k in sorted(acc):
+                          w.write('  %s%s\n' % (k, (' (x%d)' % acc[k]) if acc[k] > 1 else ''))
+              w.write('\n\n# C) ARBORESCENCE PROFONDE (12 niveaux) de chunks cles\n')
+              for nm in order:
+                  if any(d in nm.lower() for d in DEEP):
+                      go = [g for n2, g in chunk_gos if n2 == nm][0]
+                      lines = []
+                      try:
+                          tree_lines(go, 1, 12, lines)
+                      except RuntimeError as e:
+                          lines = ['  (illisible : %s)' % e]
+                      w.write('\n=== %s\n' % nm)
+                      w.write('\n'.join(lines) + '\n')
+          print('ecrit : out/barrieres_search.txt,', len(glob), 'noms')
           PYEOF
           python3 tree.py
           ls -la out
@@ -264,4 +318,4 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: chunks-tree
-          path: out/chunks_tree.txt
+          path: out/*.txt
