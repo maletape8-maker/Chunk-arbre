@@ -1,4 +1,4 @@
-name: Contenu des barrieres (diagnostic, ne modifie rien)
+name: Arborescence des chunks (diagnostic, ne modifie rien)
 on:
   workflow_dispatch:
     inputs:
@@ -54,7 +54,7 @@ jobs:
             echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip)."
             exit 1
           fi
-      - name: Contenu des barrieres
+      - name: Arborescence des chunks
         env:
           NAME_FILTER: ${{ inputs.name_filter }}
         run: |
@@ -63,7 +63,7 @@ jobs:
           cat > tree.py <<'PYEOF'
           import UnityPy, zipfile, os, re, sys, struct
           FILT = os.environ.get('NAME_FILTER', '').strip().lower()
-          KEYS = ('train', 'coin', 'ramp')
+          KEYS = ('train', 'coin', 'ramp', 'barri', 'closed', 'open')
           def fatal(msg):
               sys.exit('ERREUR : ' + msg)
           def die(msg):
@@ -150,69 +150,118 @@ jobs:
                       die('enfant illisible')
                   res.append(cgo)
               return res
-          # ---------- contenu des barrieres (blocker_group_place) ----------
-          def describe(o):
-              try:
-                  r = o.read()
-                  t = o.type.name
-                  if t == 'GameObject':
-                      return 'GameObject "%s"' % r.m_Name
-                  if t == 'MonoScript':
-                      return 'MonoScript %s' % getattr(r, 'm_ClassName', '?')
-                  if t == 'Transform':
-                      g = deref(r.m_GameObject)
-                      return 'Transform de "%s"' % (g.read().m_Name if g is not None else '?')
-                  if t == 'MonoBehaviour':
-                      g = deref(r.m_GameObject)
-                      return 'MonoBehaviour de "%s"' % (g.read().m_Name if g is not None else '?')
-                  return t + ' ' + str(getattr(r, 'm_Name', ''))
-              except Exception as e:
-                  return o.type.name + ' (illisible)'
-          def script_name(m):
-              try:
-                  r = m.read()
-                  sc = deref(r.m_Script)
-                  return sc.read().m_ClassName if sc is not None else '?'
-              except Exception:
-                  return '?'
-          out_lines = []
-          CHUNKS = ('routeChunk_default_2_tracks_start', 'routeChunk_default_4_units_3_tracks_s-b-s-b', 'routeChunk_default_short_2_tracks_end')
-          for cn in CHUNKS:
-              try:
-                  go_c = find_go(0, cn)
-              except SystemExit:
-                  out_lines.append('### %s introuvable' % cn)
+          # ---------- liste des chunks et des sections ----------
+          chunk_gos, section_gos = [], []
+          for pid, o in objs.items():
+              if o.type.name != 'GameObject':
                   continue
-              out_lines.append('##### %s' % cn)
-              for bgo in children_of(go_c):
-                  if 'blocker' not in name_of(bgo).lower():
+              try:
+                  nm = o.peek_name()
+              except Exception:
+                  continue
+              if re.match(r'(?i)route_?chunk', nm):
+                  if not FILT or FILT in nm.lower():
+                      chunk_gos.append((nm, o))
+              elif re.match(r'(?i)route_?section', nm) and not re.match(r'(?i)route_?section_?group', nm):
+                  section_gos.append((nm, o))
+          chunk_gos.sort(key=lambda x: x[0].lower())
+          print('chunks retenus :', len(chunk_gos), '| sections :', len(section_gos))
+          # ---------- arborescence + comptage ----------
+          def walk_count(go, acc, budget, hits):
+              if budget[0] <= 0:
+                  return
+              budget[0] -= 1
+              nm0 = name_of(go)
+              nm = nm0.lower()
+              for k in KEYS:
+                  if k in nm:
+                      acc[k] += 1
+              if any(k in nm for k in ('barri', 'closed', 'open')):
+                  hits[nm0] = hits.get(nm0, 0) + 1
+              for c in children_of(go):
+                  walk_count(c, acc, budget, hits)
+          def tree_lines(go, depth, maxd, out):
+              groups, order = {}, []
+              for k in children_of(go):
+                  nm = name_of(k)
+                  if nm not in groups:
+                      groups[nm] = [0, k]
+                      order.append(nm)
+                  groups[nm][0] += 1
+              for nm in order:
+                  n, k = groups[nm]
+                  out.append('  ' * depth + '- ' + nm + (' (x%d)' % n if n > 1 else ''))
+                  if depth < maxd:
+                      tree_lines(k, depth + 1, maxd, out)
+          chunk_info = {}
+          chunk_mono = {}
+          chunk_hits = {}
+          for i, (nm, go) in enumerate(chunk_gos):
+              try:
+                  acc = {k: 0 for k in KEYS}
+                  hits = {}
+                  walk_count(go, acc, [1500], hits)
+                  chunk_hits[nm] = hits
+                  lines = []
+                  tree_lines(go, 1, 4, lines)
+                  chunk_info[nm] = (go.path_id, acc, lines)
+                  for tname, o in comp_list(read_obj(go)):
+                      if tname == 'MonoBehaviour':
+                          chunk_mono[o.path_id] = nm
+              except RuntimeError as e:
+                  chunk_info[nm] = (go.path_id, None, ['  (illisible : %s)' % e])
+              if (i + 1) % 25 == 0:
+                  print('  %d / %d chunks' % (i + 1, len(chunk_gos)))
+          # ---------- section -> chunks (pointeurs retrouves dans les donnees du script) ----------
+          chunk_to_sections = {}
+          for nm, go in section_gos:
+              try:
+                  monos = [o for tname, o in comp_list(read_obj(go)) if tname == 'MonoBehaviour']
+                  if len(monos) != 1:
                       continue
-                  out_lines.append('=== %s (pathID %d) position %s' % (name_of(bgo), bgo.path_id, read_obj(transform_of(bgo)).m_LocalPosition))
-                  # enfants Transform du GO ?
-                  kids = children_of(bgo)
-                  out_lines.append('  enfants : %s' % [name_of(k) for k in kids])
-                  for tn, o in comp_list(read_obj(bgo)):
-                      if tn != 'MonoBehaviour':
-                          out_lines.append('  - composant %s' % tn)
-                          continue
-                      raw = bytes(o.get_raw_data())
-                      out_lines.append('  - MonoBehaviour pathID %d, script %s, %d octets' % (o.path_id, script_name(o), len(raw)))
-                      for q in range(0, len(raw) - 11, 4):
-                          f = struct.unpack_from('<i', raw, q)[0]
-                          pid = struct.unpack_from('<q', raw, q + 4)[0]
-                          if f == 0 and pid in objs and pid != o.path_id and pid != bgo.path_id:
-                              out_lines.append('      +%3d -> pointe vers %d : %s' % (q, pid, describe(objs[pid])))
-                      ints = [struct.unpack_from('<i', raw, q)[0] for q in range(0, min(len(raw), 160) - 3, 4)]
-                      out_lines.append('      ints : %s' % ints)
-                  out_lines.append('')
-          os.makedirs('out', exist_ok=True)
-          with open('out/blocker_info.txt', 'w', encoding='utf-8') as w:
-              w.write('\n'.join(out_lines) + '\n')
-          print('ecrit : out/blocker_info.txt,', len(out_lines), 'lignes')
+                  raw = monos[0].get_raw_data()
+              except Exception:
+                  continue
+              found = set()
+              for q in range(32, len(raw) - 11, 4):
+                  f = struct.unpack_from('<i', raw, q)[0]
+                  pid = struct.unpack_from('<q', raw, q + 4)[0]
+                  if f == 0 and pid in chunk_mono:
+                      found.add(chunk_mono[pid])
+              for c in found:
+                  chunk_to_sections.setdefault(c, []).append(nm)
+          # ---------- ecriture ----------
+          def key(nm):
+              acc = chunk_info[nm][1]
+              if not acc:
+                  return (0, 0, nm.lower())
+              return (-(acc['barri'] + acc['closed'] + acc['open']), -acc['train'], nm.lower())
+          order = sorted(chunk_info, key=key)
+          with open('out/chunks_tree.txt', 'w', encoding='utf-8') as w:
+              w.write('# RESUME (tries par nombre de noeuds barriere/closed/open, decroissant)\n')
+              w.write('# nom | train / coin / ramp / barri / closed / open | sections qui utilisent ce chunk\n\n')
+              for nm in order:
+                  pid, acc, lines = chunk_info[nm]
+                  c = ('%d / %d / %d / %d / %d / %d' % tuple(acc[k] for k in KEYS)) if acc else 'illisible'
+                  w.write('%s | %s | %s\n' % (nm, c, ', '.join(sorted(chunk_to_sections.get(nm, []))) or '?'))
+              w.write('\n\n# NOEUDS BARRIERE / CLOSED / OPEN PAR CHUNK (noms exacts, tous niveaux)\n')
+              for nm in order:
+                  h = chunk_hits.get(nm) or {}
+                  if h:
+                      w.write('\n%s\n' % nm)
+                      for hn in sorted(h):
+                          w.write('  - %s%s\n' % (hn, (' (x%d)' % h[hn]) if h[hn] > 1 else ''))
+              w.write('\n\n# ARBORESCENCES (4 niveaux, doublons regroupes)\n')
+              for nm in order:
+                  pid, acc, lines = chunk_info[nm]
+                  w.write('\n=== %s (GameObject pathID %d)\n' % (nm, pid))
+                  w.write('\n'.join(lines) + '\n')
+          print('ecrit : out/chunks_tree.txt,', len(chunk_info), 'chunks')
           PYEOF
-          python3 -u tree.py
+          python3 tree.py
           ls -la out
+          head -n 40 out/chunks_tree.txt
       - uses: actions/upload-artifact@v5
         with:
-          name: blocker-info
-          path: out/blocker_info.txt
+          name: chunks-tree
+          path: out/chunks_tree.txt
