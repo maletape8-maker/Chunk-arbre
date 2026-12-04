@@ -1,4 +1,4 @@
-name: Longueurs des chunks (diagnostic, ne modifie rien)
+name: Contenu des barrieres (diagnostic, ne modifie rien)
 on:
   workflow_dispatch:
     inputs:
@@ -54,7 +54,7 @@ jobs:
             echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip)."
             exit 1
           fi
-      - name: Longueurs des chunks
+      - name: Contenu des barrieres
         env:
           NAME_FILTER: ${{ inputs.name_filter }}
         run: |
@@ -150,56 +150,69 @@ jobs:
                       die('enfant illisible')
                   res.append(cgo)
               return res
-          # ---------- donnees brutes des scripts (longueurs / distances) ----------
-          CH = ('default_epic', 'bonus_short', 'bonus_long', '1_track_end', 'default_ramp_1', 'train_tops_moving')
-          SE = ('epic', 'bonus_short', 'bonus_long', 'train_tops_moving')
-          def words(raw, start, maxw):
-              res = []
-              for q in range(start, min(len(raw) - 3, start + 4 * maxw), 4):
-                  i = struct.unpack_from('<i', raw, q)[0]
-                  f = struct.unpack_from('<f', raw, q)[0]
-                  sf = ('%.2f' % f) if (f == f and 1e-3 < abs(f) < 1e7) else '-'
-                  res.append('  +%3d : int=%-12d float=%s' % (q, i, sf))
-              return res
-          def header_end(raw):
-              n = struct.unpack_from('<i', raw, 28)[0]
-              return 32 + ((n + 3) & ~3)
-          out_lines = []
-          for pid, o in objs.items():
-              if o.type.name != 'GameObject':
-                  continue
+          # ---------- contenu des barrieres (blocker_group_place) ----------
+          def describe(o):
               try:
-                  nm = o.peek_name()
-              except Exception:
-                  continue
-              low = nm.lower()
-              kind = None
-              if re.match(r'(?i)route_?chunk', nm) and any(k in low for k in CH):
-                  kind = 'CHUNK'
-              elif re.match(r'(?i)route_?section', nm) and not re.match(r'(?i)route_?section_?group', nm) and any(k in low for k in SE):
-                  kind = 'SECTION'
-              if not kind:
-                  continue
-              try:
-                  monos = [c for tname, c in comp_list(read_obj(o)) if tname == 'MonoBehaviour']
-                  if len(monos) != 1:
-                      continue
-                  raw = monos[0].get_raw_data()
-                  t = read_obj(transform_of(o)).m_LocalPosition
-                  out_lines.append('=== %s %s (pathID %d) taille=%d octets, Transform racine z=%.1f' % (kind, nm, pid, len(raw), t.z))
-                  out_lines += words(raw, header_end(raw), 60)
-                  out_lines.append('')
+                  r = o.read()
+                  t = o.type.name
+                  if t == 'GameObject':
+                      return 'GameObject "%s"' % r.m_Name
+                  if t == 'MonoScript':
+                      return 'MonoScript %s' % getattr(r, 'm_ClassName', '?')
+                  if t == 'Transform':
+                      g = deref(r.m_GameObject)
+                      return 'Transform de "%s"' % (g.read().m_Name if g is not None else '?')
+                  if t == 'MonoBehaviour':
+                      g = deref(r.m_GameObject)
+                      return 'MonoBehaviour de "%s"' % (g.read().m_Name if g is not None else '?')
+                  return t + ' ' + str(getattr(r, 'm_Name', ''))
               except Exception as e:
-                  out_lines.append('=== %s %s : illisible (%r)\n' % (kind, nm, e))
+                  return o.type.name + ' (illisible)'
+          def script_name(m):
+              try:
+                  r = m.read()
+                  sc = deref(r.m_Script)
+                  return sc.read().m_ClassName if sc is not None else '?'
+              except Exception:
+                  return '?'
+          out_lines = []
+          CHUNKS = ('routeChunk_default_2_tracks_start', 'routeChunk_default_4_units_3_tracks_s-b-s-b', 'routeChunk_default_short_2_tracks_end')
+          for cn in CHUNKS:
+              try:
+                  go_c = find_go(0, cn)
+              except SystemExit:
+                  out_lines.append('### %s introuvable' % cn)
+                  continue
+              out_lines.append('##### %s' % cn)
+              for bgo in children_of(go_c):
+                  if 'blocker' not in name_of(bgo).lower():
+                      continue
+                  out_lines.append('=== %s (pathID %d) position %s' % (name_of(bgo), bgo.path_id, read_obj(transform_of(bgo)).m_LocalPosition))
+                  # enfants Transform du GO ?
+                  kids = children_of(bgo)
+                  out_lines.append('  enfants : %s' % [name_of(k) for k in kids])
+                  for tn, o in comp_list(read_obj(bgo)):
+                      if tn != 'MonoBehaviour':
+                          out_lines.append('  - composant %s' % tn)
+                          continue
+                      raw = bytes(o.get_raw_data())
+                      out_lines.append('  - MonoBehaviour pathID %d, script %s, %d octets' % (o.path_id, script_name(o), len(raw)))
+                      for q in range(0, len(raw) - 11, 4):
+                          f = struct.unpack_from('<i', raw, q)[0]
+                          pid = struct.unpack_from('<q', raw, q + 4)[0]
+                          if f == 0 and pid in objs and pid != o.path_id and pid != bgo.path_id:
+                              out_lines.append('      +%3d -> pointe vers %d : %s' % (q, pid, describe(objs[pid])))
+                      ints = [struct.unpack_from('<i', raw, q)[0] for q in range(0, min(len(raw), 160) - 3, 4)]
+                      out_lines.append('      ints : %s' % ints)
+                  out_lines.append('')
           os.makedirs('out', exist_ok=True)
-          with open('out/chunk_lengths.txt', 'w', encoding='utf-8') as w:
-              w.write('# Donnees brutes (apres l\'en-tete) : int et float pour chaque mot de 4 octets\n\n')
+          with open('out/blocker_info.txt', 'w', encoding='utf-8') as w:
               w.write('\n'.join(out_lines) + '\n')
-          print('ecrit : out/chunk_lengths.txt,', len([l for l in out_lines if l.startswith('===')]), 'objets')
+          print('ecrit : out/blocker_info.txt,', len(out_lines), 'lignes')
           PYEOF
-          python3 tree.py
+          python3 -u tree.py
           ls -la out
       - uses: actions/upload-artifact@v5
         with:
-          name: chunk-lengths
-          path: out/chunk_lengths.txt
+          name: blocker-info
+          path: out/blocker_info.txt
