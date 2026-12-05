@@ -501,6 +501,7 @@ jobs:
           def cmp32r(rn, rm):     return 0x6B00001F | (rm << 16) | (rn << 5)
           def mov64(rd, rn):      return 0xAA0003E0 | (rn << 16) | rd
           def ldr_lsl3(rt, rn, rm): return 0xF8607800 | (rm << 16) | (rn << 5) | rt
+          MODE = os.environ.get('HOOK_MODE', 'state2')   # uncond | any | state2
           def build(base, store_slot, sent, idx, resume, tb=0):
               """cave : override du tirage de section selon l'etat Training.
               etat 0 = jeu normal ; etat 1 = 1re section du groupe ; etat >= 2 = tirage au hasard du jeu (Full Route)."""
@@ -510,16 +511,25 @@ jobs:
                   fix.append((len(w), kind)); w.append(0); m.append(mn)
               pc = lambda: base + 4 * len(w)
               e(mov64(20, 0), 'mov')
-              w.append(adrp(16, pc(), store_slot, tb)); m.append('adrp')
-              e(ldr64(16, 16, store_slot & 0xFFF), 'ldr')
-              br('cbz16', 'cbz')
-              e(ldrb(17, 16, sent), 'ldrb')
-              e(cmp32i(17, 0xA5), 'cmp')
-              br('bne', 'b.ne')
-              e(ldrb(17, 16, idx), 'ldrb')
-              br('cbz17w', 'cbz')
-              e(sub32(17, 17, 2), 'sub')
-              br('cbnz17w', 'cbnz')
+              if MODE == 'uncond':
+                  # diagnostic : toujours la 1re section, sans lire l'etat
+                  e(0x52800011, 'mov')
+              else:
+                  w.append(adrp(16, pc(), store_slot, tb)); m.append('adrp')
+                  e(ldr64(16, 16, store_slot & 0xFFF), 'ldr')
+                  br('cbz16', 'cbz')
+                  e(ldrb(17, 16, sent), 'ldrb')
+                  e(cmp32i(17, 0xA5), 'cmp')
+                  br('bne', 'b.ne')
+                  e(ldrb(17, 16, idx), 'ldrb')
+                  br('cbz17w', 'cbz')
+                  if MODE == 'any':
+                      # diagnostic : n'importe quel etat sauf Off -> 1re section
+                      e(0x52800011, 'mov')
+                  else:
+                      # etat 2 (Row with Obstacle) -> 1re section
+                      e(sub32(17, 17, 2), 'sub')
+                      br('cbnz17w', 'cbnz')
               e(ldr64(16, 19, 0x40), 'ldr')
               br('cbz16', 'cbz')
               e(ldr64(16, 16, 0x10), 'ldr')
@@ -657,8 +667,16 @@ jobs:
                   zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
           print('patched.ipa ecrit :', os.path.getsize('patched.ipa'), 'octets')
           PYEOF
-          python3 tool2.py
+          HOOK_MODE=uncond python3 tool2.py
+          mv patched.ipa diag1_toujours_row_obstacle.ipa
+          HOOK_MODE=any python3 tool2.py
+          mv patched.ipa diag2_nimporte_quel_etat.ipa
+          HOOK_MODE=state2 python3 tool2.py
+          mv patched.ipa diag3_etat_2.ipa
       - uses: actions/upload-artifact@v5
         with:
-          name: patched-ipa
-          path: patched.ipa
+          name: ipa-diagnostic
+          path: |
+            diag1_toujours_row_obstacle.ipa
+            diag2_nimporte_quel_etat.ipa
+            diag3_etat_2.ipa
