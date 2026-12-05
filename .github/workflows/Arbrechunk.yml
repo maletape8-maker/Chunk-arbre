@@ -1,4 +1,4 @@
-name: Training Mode en jeu (1 = Row with Obstacle, 2 = Full Route)
+name: Training Mode en jeu CORRIGE (etat 2 = Row with Obstacle, etat 3 = Full Route)
 # A lancer sur l'IPA DEJA patche par ton workflow Blitz / Settings (celui qui a la ligne Training Mode).
 # Etape 1 : prepare le groupe de sections du jeu (bonus_short, bonus_long, short_1_track, combined).
 # Etape 2 : pose le crochet. Etat 1 = Row with Obstacle (1re section du groupe = bonus_short).
@@ -515,13 +515,16 @@ jobs:
                   # diagnostic : toujours la 1re section, sans lire l'etat
                   e(0x52800011, 'mov')
               else:
-                  w.append(adrp(16, pc(), store_slot, tb)); m.append('adrp')
-                  e(ldr64(16, 16, store_slot & 0xFFF), 'ldr')
+                  # etat Training = 1er octet (+0x20) du tableau int[] garde dans le champ statique +0xB0 de SettingsPopup
+                  # (meme chemin que getb() du workflow Settings : classe -> statiques +0xB8 -> case +0xB0)
+                  w.append(adrp(16, pc(), CLS_SLOT, tb)); m.append('adrp')
+                  e(ldr64(16, 16, CLS_SLOT & 0xFFF), 'ldr')
                   br('cbz16', 'cbz')
-                  e(ldrb(17, 16, sent), 'ldrb')
-                  e(cmp32i(17, 0xA5), 'cmp')
-                  br('bne', 'b.ne')
-                  e(ldrb(17, 16, idx), 'ldrb')
+                  e(ldr64(16, 16, 0xB8), 'ldr')
+                  br('cbz16', 'cbz')
+                  e(ldr64(16, 16, 0xB0), 'ldr')
+                  br('cbz16', 'cbz')
+                  e(ldrb(17, 16, 0x20), 'ldrb')
                   br('cbz17w', 'cbz')
                   if MODE == 'any':
                       # diagnostic : n'importe quel etat sauf Off -> 1re section
@@ -556,6 +559,7 @@ jobs:
                   elif kind == 'bhs': w[i] = 0x54000000 | (d << 5) | 2
               return w, m
           SENT, IDX, STORE_SLOT = 0x2D, 0x2C, 0x2E3C3A0
+          CLS_SLOT = 0x2E0A160   # emplacement de la classe SettingsPopup (le meme que getb() du workflow Settings)
           HOOK, RESUME = 0x323548, 0x32354C
           z = zipfile.ZipFile('game.ipa')
           plist = [n for n in z.namelist() if re.match(r'Payload/[^/]+\.app/Info\.plist$', n)][0]
@@ -667,16 +671,13 @@ jobs:
                   zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
           print('patched.ipa ecrit :', os.path.getsize('patched.ipa'), 'octets')
           PYEOF
-          HOOK_MODE=uncond python3 tool2.py
-          mv patched.ipa diag1_toujours_row_obstacle.ipa
           HOOK_MODE=any python3 tool2.py
-          mv patched.ipa diag2_nimporte_quel_etat.ipa
+          mv patched.ipa diag_any_etat_non_off.ipa
           HOOK_MODE=state2 python3 tool2.py
-          mv patched.ipa diag3_etat_2.ipa
+          mv patched.ipa FINAL_training.ipa
       - uses: actions/upload-artifact@v5
         with:
-          name: ipa-diagnostic
+          name: ipa-training
           path: |
-            diag1_toujours_row_obstacle.ipa
-            diag2_nimporte_quel_etat.ipa
-            diag3_etat_2.ipa
+            FINAL_training.ipa
+            diag_any_etat_non_off.ipa
