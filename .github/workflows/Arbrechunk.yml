@@ -17,7 +17,7 @@ on:
       distance_repos:
         description: "Distance de repos entre 2 sections identiques (240 = comme Row with Obstacle High Distance)"
         required: false
-        default: "120"
+        default: "240"
       rallonge_row:
         description: "Espace en plus apres chaque Row with Obstacle (unites). 90 = environ 1,5 s a vitesse Blitz. 0 = aucun"
         required: false
@@ -307,6 +307,7 @@ jobs:
           MERGE = os.environ.get('MERGE', '0') == '1'
           print('variante : MERGE=%s DELETE=%s' % (MERGE, DELETE))
           pending = {}
+          DETACH_ROW = False     # Row with Obstacle (comme le TXT) : on detache les variantes du sol au lieu de les supprimer
           def collect(go_reader, tgt):
               tgt.add(go_reader.path_id)
               for tname, o in comp_list(read_obj(go_reader)):
@@ -316,7 +317,7 @@ jobs:
           def remove(parent, child, label):
               # on detache seulement (les objets restent dans le fichier : plus sur)
               print('  detache :', label, '(pathID %d)' % child.path_id)
-              collect(child, dead if DELETE else gone)
+              collect(child, gone if DETACH_ROW else (dead if DELETE else gone))
               ptr = transform_of(parent)
               ent = pending.setdefault(ptr.path_id, [ptr, set()])
               ent[1].add(transform_of(child).path_id)
@@ -378,7 +379,9 @@ jobs:
                   die(label + ' : aucun "ground"')
               print('  %s : %d "ground" traites' % (label, n))
           print('chunk bonus_short (Row with Obstacle)')
+          DETACH_ROW = True
           ground_chunk(go_ch_short, 'bonus_short', False)
+          DETACH_ROW = False
           print('chunk bonus_long')
           GV = [v_.strip() for v_ in os.environ.get('GV_BL', '2').split(',') if v_.strip()] or ['2']
           print('  variantes du sol de bonus_long :', GV)
