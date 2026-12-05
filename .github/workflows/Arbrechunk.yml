@@ -307,7 +307,7 @@ jobs:
           MERGE = os.environ.get('MERGE', '0') == '1'
           print('variante : MERGE=%s DELETE=%s' % (MERGE, DELETE))
           pending = {}
-          DETACH_ROW = False     # Row with Obstacle : variantes du sol desactivees (m_IsActive=0), jamais supprimees
+          DETACH_ROW = False     # Row with Obstacle / Racha Cuca (chunk bonus_short) : variantes du sol detachees comme dans le TXT
           def collect(go_reader, tgt):
               tgt.add(go_reader.path_id)
               for tname, o in comp_list(read_obj(go_reader)):
@@ -316,14 +316,9 @@ jobs:
                   collect(c, tgt)
           def remove(parent, child, label):
               # on detache seulement (les objets restent dans le fichier : plus sur)
-              if DETACH_ROW:
-                  tt_d = child.read_typetree()
-                  tt_d['m_IsActive'] = 0
-                  child.save_typetree(tt_d)
-                  print('  desactive (reste dans le fichier) :', label, '(pathID %d)' % child.path_id)
-                  return
               print('  detache :', label, '(pathID %d)' % child.path_id)
-              collect(child, dead if DELETE else gone)
+              # Row with Obstacle / Racha Cuca : methode du TXT (HIGHDIST) = detacher du parent, objets gardes dans le fichier
+              collect(child, gone if DETACH_ROW else (dead if DELETE else gone))
               ptr = transform_of(parent)
               ent = pending.setdefault(ptr.path_id, [ptr, set()])
               ent[1].add(transform_of(child).path_id)
