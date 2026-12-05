@@ -1,4 +1,4 @@
-name: Training Mode en jeu V2 (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Train en mouvement, 7=Tunnel)
+name: Training Mode en jeu V3 (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Train en mouvement, 7=Tunnel)
 # A lancer sur l'IPA DEJA patche par ton workflow Blitz / Settings (celui qui a la ligne Training Mode).
 # Etape 1 : prepare le groupe de sections du jeu (bonus_short, bonus_long, short_1_track, combined).
 # Etape 2 : pose le crochet. Etat 1 = Row with Obstacle (1re section du groupe = bonus_short).
@@ -19,9 +19,21 @@ on:
         required: false
         default: "120"
       rallonge_row:
-        description: "Espace en plus apres chaque Row with Obstacle, en unites (multiple de 30). 60 = environ 1,5-2 s. 0 = comme avant. Plus grand = plus d'espace"
+        description: "Espace en plus apres chaque Row with Obstacle (unites). 90 = environ 1,5 s a vitesse Blitz. 0 = aucun"
+        required: false
+        default: "90"
+      rallonge_racha:
+        description: "Racha Cuca : espace apres l'obstacle avant la nouvelle rampe (unites). 60 = environ 1 s"
         required: false
         default: "60"
+      rallonge_tunnel:
+        description: "Tunnel : espace apres chaque tunnel (unites). 120 = environ 2 s"
+        required: false
+        default: "120"
+      variantes_bonus_long:
+        description: "Variante(s) du sol de bonus_long (utilise par Full Route et Train en mouvement). 2 = comme avant. 1,3,4 = pieces comme dans l'ancien pattern train en mouvement"
+        required: false
+        default: "2"
       poids_extras:
         description: "Poids de tirage des sections Racha Cuca / Train en mouvement dans Off et Full Route. 0 = jamais tirees (normal). Si le jeu plante a l'entree en partie, mets 1"
         required: false
@@ -70,6 +82,9 @@ jobs:
         env:
           REST_DISTANCE: ${{ inputs.distance_repos }}
           ROW_EXTRA: ${{ inputs.rallonge_row }}
+          RACHA_EXTRA: ${{ inputs.rallonge_racha }}
+          TUN_EXTRA: ${{ inputs.rallonge_tunnel }}
+          GV_BL: ${{ inputs.variantes_bonus_long }}
           EXTRA_WEIGHT: ${{ inputs.poids_extras }}
         run: |
           cp game.ipa orig.ipa
@@ -365,6 +380,8 @@ jobs:
           print('chunk bonus_short (Row with Obstacle)')
           ground_chunk(go_ch_short, 'bonus_short', False)
           print('chunk bonus_long')
+          GV = [v_.strip() for v_ in os.environ.get('GV_BL', '2').split(',') if v_.strip()] or ['2']
+          print('  variantes du sol de bonus_long :', GV)
           ground_chunk(go_ch_bl, 'bonus_long', True)
           print('chunk short_1_track : pieces en 3 lignes seulement')
           go_ch_t1 = find_go(0, 'routeChunk_default_short_1_track')
@@ -418,6 +435,7 @@ jobs:
                   die('groupe expert : %d section(s) pour %s (1 attendue) ; presentes : %s' % (len(m_), opts_[0], [i_[0] for i_ in items_x]))
               keep_x.append(m_[0])
           # zMinimum = 50 sur les sections concernees
+          SEC_LEN = {}
           go_sec_t1 = find_go(0, keep_x[0][0].decode('latin1'))
           for g_ in [go_sec_short, go_sec_bl, go_sec_t1]:
               mb_z = mono_of(g_)
@@ -426,22 +444,9 @@ jobs:
               except ValueError as e:
                   die(str(e))
               print('  section %s _zMinimum : %d -> 50' % (name_of(g_), oz_z))
-              if g_ is go_sec_short:
-                  try:
-                      EXTRA = int(os.environ.get('ROW_EXTRA', '0').strip() or '0')
-                  except ValueError:
-                      die('rallonge_row doit etre un nombre')
-                  b_l = bytearray(nr_z)
-                  la, lc = struct.unpack_from('<ii', b_l, len(b_l) - 8)
-                  print('  section %s longueur actuelle : %d, %d' % (name_of(g_), la, lc))
-                  if la != lc or la < 100 or la > 20000:
-                      die('longueur de bonus_short inattendue (%d, %d)' % (la, lc))
-                  if EXTRA > 0:
-                      if EXTRA > 600:
-                          die('rallonge_row trop grande (max 600)')
-                      struct.pack_into('<ii', b_l, len(b_l) - 8, la + EXTRA, la + EXTRA)
-                      print('  section %s longueur : %d -> %d' % (name_of(g_), la, la + EXTRA))
-                      nr_z = bytes(b_l)
+              la_, lc_ = struct.unpack_from('<ii', nr_z, len(nr_z) - 8)
+              print('  section %s longueur lue : %d, %d' % (name_of(g_), la_, lc_))
+              SEC_LEN[name_of(g_)] = max(la_, lc_)
               set_raw(mb_z, nr_z)
           # ---------- sections supplementaires : Racha Cuca (ramp_2) et Train en mouvement (train_tops_moving) ----------
           try:
@@ -516,16 +521,25 @@ jobs:
               print('  Racha Cuca : section', nm_r)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Racha Cuca ignore :', e_)
-          # Train en mouvement
+          # Train en mouvement : train_tops_moving_multiple, puis bonus_long entre chaque pattern
           try:
-              cands_t = find_group_items(lambda n_: 'traintopsmoving' in nrm_b(n_) and 'combined' not in nrm_b(n_))
-              print('  sections train_tops_moving candidates :', [c_[0].decode('latin1') for c_ in cands_t])
-              if not cands_t:
-                  raise SystemExit('aucune section train_tops_moving (hors combined) dans les groupes')
-              cands_t.sort(key=lambda c_: len(c_[0]))
-              open_extra(find_go(0, cands_t[0][0].decode('latin1')))
-              extras.append(('tops', cands_t[0]))
-              print('  Train en mouvement : section', cands_t[0][0].decode('latin1'))
+              nm_t = None
+              try:
+                  nm_t = section_of_chunk('routeChunk_default_train_tops_moving_multiple')
+              except SystemExit as e_:
+                  print('  chunk train_tops_moving_multiple non trouve (%s), recherche par nom de section' % e_)
+              if nm_t is None:
+                  cands_t = find_group_items(lambda n_: 'traintopsmoving' in nrm_b(n_) and 'multiple' in nrm_b(n_))
+                  print('  sections train_tops_moving*multiple :', [c_[0].decode('latin1') for c_ in cands_t])
+                  if not cands_t:
+                      raise SystemExit('aucune section train_tops_moving_multiple')
+                  nm_t = sorted(cands_t, key=lambda c_: len(c_[0]))[0][0].decode('latin1')
+              it_t = find_group_items(lambda n_: n_ == nm_t.encode())
+              if len(it_t) != 1:
+                  raise SystemExit('section %s : %d entree(s) dans les groupes' % (nm_t, len(it_t)))
+              open_extra(find_go(0, nm_t))
+              extras.append(('tops', it_t[0]))
+              print('  Train en mouvement : section', nm_t)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Train en mouvement ignore :', e_)
           # groupe special : 1 = bonus_short (Row with Obstacle), puis bonus_long, short_1_track, combined
@@ -541,6 +555,23 @@ jobs:
                   smap[{'racha': 4, 'tops': 5}[key_]] = len(new_items)
                   new_items.append((it_[0], EXTRA_W, it_[2]))
               open('statemap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(smap.items())))
+              amap = {}                    # etat -> index de la 2e section (alternance : 1re, 2e, 1re, 2e ...)
+              if 4 in smap: amap[4] = 0    # Racha Cuca : rampe puis obstacles (bonus_short)
+              if 5 in smap: amap[5] = 1    # Train en mouvement : pattern puis bonus_long
+              open('altmap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(amap.items())))
+              def ext_(k_):
+                  try:
+                      return int(os.environ.get(k_, '0').strip() or '0')
+                  except ValueError:
+                      die('%s doit etre un nombre' % k_)
+              lens = {}
+              ls_ = SEC_LEN.get('routeSection_default_bonus_short', 0)
+              lt_ = SEC_LEN.get(keep_x[0][0].decode('latin1'), 0)
+              if ls_ and ext_('ROW_EXTRA'): lens[2] = ls_ + ext_('ROW_EXTRA')
+              if ls_ and ext_('RACHA_EXTRA') and 4 in smap: lens[16 + 4] = ls_ + ext_('RACHA_EXTRA')
+              if lt_ and ext_('TUN_EXTRA'): lens[7] = lt_ + ext_('TUN_EXTRA')
+              open('lengths.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(lens.items())))
+              print('  longueurs imposees au tirage (index:longueur) :', lens, '(bonus_short=%d, tunnel=%d)' % (ls_, lt_))
               print('  table etat -> index :', smap)
               route_groups = [(0, mb_special.path_id)]
           else:
@@ -619,6 +650,9 @@ jobs:
           def mov64(rd, rn):      return 0xAA0003E0 | (rn << 16) | rd
           def ldr_lsl3(rt, rn, rm): return 0xF8607800 | (rm << 16) | (rn << 5) | rt
           def ldrb_reg(rt, rn, rm): return 0x38606800 | (rm << 16) | (rn << 5) | rt
+          def strb_i(rt, rn, imm): return 0x39000000 | (imm << 10) | (rn << 5) | rt
+          def ldrw_lsl2(rt, rn, rm): return 0xB8607800 | (rm << 16) | (rn << 5) | rt
+          def strw_i(rt, rn, imm): return 0xB9000000 | ((imm // 4) << 10) | (rn << 5) | rt
           def adr(rd, src, tgt):
               off = tgt - src
               return 0x10000000 | ((off & 3) << 29) | (((off >> 2) & 0x7FFFF) << 5) | rd
@@ -627,42 +661,57 @@ jobs:
           except Exception:
               SMAP = {2: 0}
           print('table etat -> index :', SMAP)
-          MODE = os.environ.get('HOOK_MODE', 'state2')   # uncond | any | state2
+          def read_map(fn):
+              try:
+                  t_ = open(fn).read().strip()
+                  return {int(a_): int(b_) for a_, b_ in (kv.split(':') for kv in t_.split(','))} if t_ else {}
+              except Exception:
+                  return {}
+          AMAP = read_map('altmap.txt')
+          LMAP = read_map('lengths.txt')
+          print('alternance :', AMAP, ' longueurs :', LMAP)
+          NDATA = 8 + 32       # mots de donnees a la fin du cave : 2 tables de 16 octets + 32 longueurs
           def build(base, store_slot, sent, idx, resume, tb=0):
-              """cave : override du tirage de section selon l'etat Training.
-              etat 0 = jeu normal ; etat 1 = 1re section du groupe ; etat >= 2 = tirage au hasard du jeu (Full Route)."""
+              """override du tirage de section selon l'etat Training (octet bloc+0x20).
+              table 1 : etat -> index de la section dans le groupe (0xFF = tirage normal du jeu)
+              table 2 : etat -> index de la 2e section (alternance 1re/2e a chaque tirage, bascule en bloc+0x21), 0xFF = pas d'alternance
+              table 3 : longueur imposee a la section tiree (index = etat, ou 16+etat pour la 2e section), 0 = inchangee"""
               w, m, fix = [], [], []
+              lab = {}
+              adrs = []
               def e(x, mn): w.append(x); m.append(mn)
-              def br(kind, mn):
-                  fix.append((len(w), kind)); w.append(0); m.append(mn)
+              def br(kind, mn, label='done'): fix.append((len(w), kind, label)); w.append(0); m.append(mn)
+              def adr_to(rd, which): adrs.append((len(w), which)); w.append(0); m.append('adr')
               pc = lambda: base + 4 * len(w)
               e(mov64(20, 0), 'mov')
-              if MODE == 'uncond':
-                  # diagnostic : toujours la 1re section, sans lire l'etat
-                  e(0x52800011, 'mov')
-              else:
-                  # etat Training = 1er octet (+0x20) du tableau int[] garde dans le champ statique +0xB0 de SettingsPopup
-                  # (meme chemin que getb() du workflow Settings : classe -> statiques +0xB8 -> case +0xB0)
-                  w.append(adrp(16, pc(), CLS_SLOT, tb)); m.append('adrp')
-                  e(ldr64(16, 16, CLS_SLOT & 0xFFF), 'ldr')
-                  br('cbz16', 'cbz')
-                  e(ldr64(16, 16, 0xB8), 'ldr')
-                  br('cbz16', 'cbz')
-                  e(ldr64(16, 16, 0xB0), 'ldr')
-                  br('cbz16', 'cbz')
-                  e(ldrb(17, 16, 0x20), 'ldrb')
-                  br('cbz17w', 'cbz')
-                  if MODE == 'any':
-                      # diagnostic : n'importe quel etat sauf Off -> 1re section
-                      e(0x52800011, 'mov')
-                  else:
-                      # table etat -> index de section (0xFF = tirage normal du jeu)
-                      e(cmp32i(17, 15), 'cmp')
-                      br('bhs', 'b.hs')
-                      adr_i = len(w); w.append(0); m.append('adr')
-                      e(ldrb_reg(17, 16, 17), 'ldrb')
-                      e(cmp32i(17, 0xFF), 'cmp')
-                      br('beq', 'b.eq')
+              w.append(adrp(16, pc(), CLS_SLOT, tb)); m.append('adrp')
+              e(ldr64(16, 16, CLS_SLOT & 0xFFF), 'ldr')
+              br('cbz16', 'cbz')
+              e(ldr64(16, 16, 0xB8), 'ldr')
+              br('cbz16', 'cbz')
+              e(ldr64(16, 16, 0xB0), 'ldr')
+              br('cbz16', 'cbz')
+              e(mov64(15, 16), 'mov')                       # x15 = bloc de reglages
+              e(ldrb(17, 16, 0x20), 'ldrb')                 # etat Training
+              br('cbz17w', 'cbz')
+              e(cmp32i(17, 15), 'cmp')
+              br('bhs', 'b.hs')
+              e(0x2A1103EA, 'mov')                          # mov w10,w17 (etat)
+              adr_to(16, 0)
+              e(ldrb_reg(17, 16, 17), 'ldrb')               # index de la 1re section
+              e(cmp32i(17, 0xFF), 'cmp')
+              br('beq', 'b.eq')
+              e(add64(16, 16, 16), 'add')
+              e(ldrb_reg(11, 16, 10), 'ldrb')               # index de la 2e section
+              e(cmp32i(11, 0xFF), 'cmp')
+              br('beq', 'b.eq', 'cont')
+              e(ldrb(9, 15, 0x21), 'ldrb')                  # bascule
+              e(0x5200012C, 'eor')                          # eor w12,w9,#1
+              e(strb_i(12, 15, 0x21), 'strb')
+              br('cbz9w', 'cbz', 'cont')                    # bascule = 0 -> 1re section
+              e(0x2A0B03F1, 'mov')                          # mov w17,w11
+              e(0x1100414A, 'add')                          # add w10,w10,#16
+              lab['cont'] = len(w)
               e(ldr64(16, 19, 0x40), 'ldr')
               br('cbz16', 'cbz')
               e(ldr64(16, 16, 0x10), 'ldr')
@@ -678,24 +727,37 @@ jobs:
               e(ldr64(16, 16, 0x20), 'ldr')
               br('cbz16', 'cbz')
               e(mov64(20, 16), 'mov')
+              adr_to(16, 32)                                # table des longueurs
+              e(ldrw_lsl2(9, 16, 10), 'ldr')
+              br('cbz9w', 'cbz')
+              e(strw_i(9, 20, 0x68), 'str')                 # _lengthMin
+              e(strw_i(9, 20, 0x6C), 'str')                 # _lengthMax
               done = len(w)
               w.append(b_(pc(), resume)); m.append('b')
-              tbl = [0xFF] * 16
-              for st_, ix_ in SMAP.items():
-                  tbl[st_] = ix_
               tbl_i = len(w)
+              t1 = [0xFF] * 16
+              t2 = [0xFF] * 16
+              for st_, ix_ in SMAP.items():
+                  t1[st_] = ix_
+              for st_, ix_ in AMAP.items():
+                  t2[st_] = ix_
               for k_ in range(4):
-                  w.append(struct.unpack('<I', bytes(tbl[4 * k_:4 * k_ + 4]))[0]); m.append('data')
-              if MODE not in ('uncond', 'any'):
-                  w[adr_i] = adr(16, base + 4 * adr_i, base + 4 * tbl_i)
-              for i, kind in fix:
-                  d = done - i
+                  w.append(struct.unpack('<I', bytes(t1[4 * k_:4 * k_ + 4]))[0]); m.append('data')
+              for k_ in range(4):
+                  w.append(struct.unpack('<I', bytes(t2[4 * k_:4 * k_ + 4]))[0]); m.append('data')
+              for k_ in range(32):
+                  w.append(LMAP.get(k_, 0)); m.append('data')
+              for i, which in adrs:
+                  tgt_i = tbl_i + (0 if which == 0 else 8)
+                  w[i] = adr(16, base + 4 * i, base + 4 * tgt_i)
+              for i, kind, label in fix:
+                  d = (lab[label] if label in lab else done) - i
                   if kind == 'cbz16': w[i] = 0xB4000000 | (d << 5) | 16
                   elif kind == 'cbz17w': w[i] = 0x34000000 | (d << 5) | 17
-                  elif kind == 'cbnz17w': w[i] = 0x35000000 | (d << 5) | 17
-                  elif kind == 'bne': w[i] = 0x54000000 | (d << 5) | 1
+                  elif kind == 'cbz9w': w[i] = 0x34000000 | (d << 5) | 9
                   elif kind == 'beq': w[i] = 0x54000000 | (d << 5) | 0
                   elif kind == 'bhs': w[i] = 0x54000000 | (d << 5) | 2
+                  else: raise Exception('kind ' + kind)
               return w, m
           SENT, IDX, STORE_SLOT = 0x2D, 0x2C, 0x2E3C3A0
           CLS_SLOT = 0x2E0A160   # emplacement de la classe SettingsPopup (le meme que getb() du workflow Settings)
@@ -791,7 +853,7 @@ jobs:
           words, mn = build(rva_ar, STORE_SLOT, SENT, IDX, RESUME, tb)
           from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
           md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-          NC = len(words) - 4
+          NC = len(words) - NDATA
           raw = b''.join(struct.pack('<I', x) for x in words[:NC])
           got = [i.mnemonic for i in md.disasm(raw, rva_ar)]
           for i in md.disasm(raw, rva_ar):
@@ -812,13 +874,10 @@ jobs:
                   zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
           print('patched.ipa ecrit :', os.path.getsize('patched.ipa'), 'octets')
           PYEOF
-          HOOK_MODE=any python3 tool2.py
-          mv patched.ipa diag_any_etat_non_off.ipa
-          HOOK_MODE=state2 python3 tool2.py
+          python3 tool2.py
           mv patched.ipa FINAL_training.ipa
       - uses: actions/upload-artifact@v5
         with:
           name: ipa-training
           path: |
             FINAL_training.ipa
-            diag_any_etat_non_off.ipa
