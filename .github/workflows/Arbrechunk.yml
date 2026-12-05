@@ -1,4 +1,4 @@
-name: Training Mode en jeu V3 (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Train en mouvement, 7=Tunnel)
+name: Training Mode en jeu V3 (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Blindado (Epic seulement), 7=Tunnel)
 # A lancer sur l'IPA DEJA patche par ton workflow Blitz / Settings (celui qui a la ligne Training Mode).
 # Etape 1 : prepare le groupe de sections du jeu (bonus_short, bonus_long, short_1_track, combined).
 # Etape 2 : pose le crochet. Etat 1 = Row with Obstacle (1re section du groupe = bonus_short).
@@ -31,11 +31,11 @@ on:
         required: false
         default: "120"
       variantes_bonus_long:
-        description: "Variante(s) du sol de bonus_long (utilise par Full Route et Train en mouvement). 2 = comme avant. 1,3,4 = pieces comme dans l'ancien pattern train en mouvement"
+        description: "Variante(s) du sol de bonus_long (utilise par Full Route et Blindado). 2 = comme avant. 1,3,4 = pieces comme dans l'ancien pattern train en mouvement"
         required: false
         default: "2"
       poids_extras:
-        description: "Poids de tirage des sections Racha Cuca / Train en mouvement dans Off et Full Route. 0 = jamais tirees (normal). Si le jeu plante a l'entree en partie, mets 1"
+        description: "Poids de tirage des sections Racha Cuca / Blindado dans Off et Full Route. 0 = jamais tirees (normal). Si le jeu plante a l'entree en partie, mets 1"
         required: false
         default: "0"
 permissions:
@@ -307,6 +307,7 @@ jobs:
           MERGE = os.environ.get('MERGE', '0') == '1'
           print('variante : MERGE=%s DELETE=%s' % (MERGE, DELETE))
           pending = {}
+          DETACH_ROW = False     # Row with Obstacle : variantes du sol desactivees (m_IsActive=0), jamais supprimees
           def collect(go_reader, tgt):
               tgt.add(go_reader.path_id)
               for tname, o in comp_list(read_obj(go_reader)):
@@ -315,6 +316,12 @@ jobs:
                   collect(c, tgt)
           def remove(parent, child, label):
               # on detache seulement (les objets restent dans le fichier : plus sur)
+              if DETACH_ROW:
+                  tt_d = child.read_typetree()
+                  tt_d['m_IsActive'] = 0
+                  child.save_typetree(tt_d)
+                  print('  desactive (reste dans le fichier) :', label, '(pathID %d)' % child.path_id)
+                  return
               print('  detache :', label, '(pathID %d)' % child.path_id)
               collect(child, dead if DELETE else gone)
               ptr = transform_of(parent)
@@ -378,7 +385,9 @@ jobs:
                   die(label + ' : aucun "ground"')
               print('  %s : %d "ground" traites' % (label, n))
           print('chunk bonus_short (Row with Obstacle)')
+          DETACH_ROW = True
           ground_chunk(go_ch_short, 'bonus_short', False)
+          DETACH_ROW = False
           print('chunk bonus_long')
           GV = [v_.strip() for v_ in os.environ.get('GV_BL', '2').split(',') if v_.strip()] or ['2']
           print('  variantes du sol de bonus_long :', GV)
@@ -402,6 +411,11 @@ jobs:
           for i_, k_ in enumerate(kids_c):
               if i_ != 2:
                   remove(rz_c, k_, 'combined > randomizer > %s' % name_of(k_))
+          print('chunk epic (Blindado) : on ne garde que roofRun (plus de groundRun)')
+          go_ch_epic = find_go(0, 'routeChunk_default_epic')
+          rnd_e = one(go_ch_epic, 'Randomizer', 'epic')
+          keep_only(rnd_e, {'roofRun'}, 'epic > Randomizer')
+          one(rnd_e, 'roofRun', 'epic > Randomizer')
           flush_detach()
           print('  %d objets detaches au total' % len(gone))
           def set_raw(reader, data):
@@ -409,7 +423,7 @@ jobs:
                   die('cette version de UnityPy ne sait pas ecrire les donnees brutes')
               reader.set_raw_data(data)
           ids = set(objs.keys())
-          for go_pc in [go_ch_short, go_ch_bl, go_ch_t1, go_ch_cb]:
+          for go_pc in [go_ch_short, go_ch_bl, go_ch_t1, go_ch_cb, go_ch_epic]:
               mb_e = mono_of(go_pc)
               raw_e = mb_e.get_raw_data()
               cands_e = find_track_list(raw_e, ids)
@@ -448,7 +462,7 @@ jobs:
               print('  section %s longueur lue : %d, %d' % (name_of(g_), la_, lc_))
               SEC_LEN[name_of(g_)] = max(la_, lc_)
               set_raw(mb_z, nr_z)
-          # ---------- sections supplementaires : Racha Cuca (ramp_2) et Train en mouvement (train_tops_moving) ----------
+          # ---------- sections supplementaires : Racha Cuca (ramp_2) et Blindado (epic) ----------
           try:
               EXTRA_W = int(os.environ.get('EXTRA_WEIGHT', '0').strip() or '0')
           except ValueError:
@@ -498,7 +512,7 @@ jobs:
               if len(hits) != 1:
                   die('chunk %s : %d section(s) trouvee(s) (1 attendue) : %s' % (chunk_name, len(hits), hits))
               return hits[0]
-          def open_extra(go_s):
+          def open_extra(go_s, length=0):
               mb_o = mono_of(go_s)
               b_o = bytearray(mb_o.get_raw_data())
               z_o = struct.unpack_from('<i', b_o, 32)[0]
@@ -507,6 +521,12 @@ jobs:
                   raise ValueError('valeurs inattendues (zMinimum=%d, zMaximumActive=%d, taille %d)' % (z_o, a_o, len(b_o)))
               struct.pack_into('<i', b_o, 32, 50)
               b_o[36] = 0
+              if length:
+                  la_o, lc_o = struct.unpack_from('<ii', b_o, len(b_o) - 8)
+                  if la_o != lc_o or la_o < 100 or la_o > 20000:
+                      raise ValueError('longueur inattendue (%d, %d)' % (la_o, lc_o))
+                  struct.pack_into('<ii', b_o, len(b_o) - 8, length, length)
+                  print('  section %s : longueur %d -> %d' % (name_of(go_s), la_o, length))
               set_raw(mb_o, bytes(b_o))
               print('  section %s : _zMinimum %d -> 50, _zMaximumActive %d -> 0' % (name_of(go_s), z_o, a_o))
           extras = []     # (cle, item)
@@ -521,27 +541,17 @@ jobs:
               print('  Racha Cuca : section', nm_r)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Racha Cuca ignore :', e_)
-          # Train en mouvement : train_tops_moving_multiple, puis bonus_long entre chaque pattern
+          # Blindado (Epic seulement) : section epic (roofRun, longueur 1260), puis bonus_long entre chaque pattern
           try:
-              nm_t = None
-              try:
-                  nm_t = section_of_chunk('routeChunk_default_train_tops_moving_multiple')
-              except SystemExit as e_:
-                  print('  chunk train_tops_moving_multiple non trouve (%s), recherche par nom de section' % e_)
-              if nm_t is None:
-                  cands_t = find_group_items(lambda n_: 'traintopsmoving' in nrm_b(n_) and 'multiple' in nrm_b(n_))
-                  print('  sections train_tops_moving*multiple :', [c_[0].decode('latin1') for c_ in cands_t])
-                  if not cands_t:
-                      raise SystemExit('aucune section train_tops_moving_multiple')
-                  nm_t = sorted(cands_t, key=lambda c_: len(c_[0]))[0][0].decode('latin1')
+              nm_t = section_of_chunk('routeChunk_default_epic')
               it_t = find_group_items(lambda n_: n_ == nm_t.encode())
               if len(it_t) != 1:
                   raise SystemExit('section %s : %d entree(s) dans les groupes' % (nm_t, len(it_t)))
-              open_extra(find_go(0, nm_t))
+              open_extra(find_go(0, nm_t), 1260)
               extras.append(('tops', it_t[0]))
-              print('  Train en mouvement : section', nm_t)
+              print('  Blindado (Epic seulement) : section', nm_t)
           except (SystemExit, ValueError) as e_:
-              print('ATTENTION Train en mouvement ignore :', e_)
+              print('ATTENTION Blindado (Epic) ignore :', e_)
           # groupe special : 1 = bonus_short (Row with Obstacle), puis bonus_long, short_1_track, combined
           s_short = [i_ for i_ in items_s if i_[0] == b'routeSection_default_bonus_short']
           s_long = [i_ for i_ in items_s if i_[0] == b'routeSection_default_bonus_long']
@@ -557,7 +567,7 @@ jobs:
               open('statemap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(smap.items())))
               amap = {}                    # etat -> index de la 2e section (alternance : 1re, 2e, 1re, 2e ...)
               if 4 in smap: amap[4] = 0    # Racha Cuca : rampe puis obstacles (bonus_short)
-              if 5 in smap: amap[5] = 1    # Train en mouvement : pattern puis bonus_long
+              if 5 in smap: amap[5] = 1    # Blindado : pattern puis bonus_long
               open('altmap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(amap.items())))
               def ext_(k_):
                   try:
