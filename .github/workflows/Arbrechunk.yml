@@ -19,7 +19,7 @@ on:
         required: false
         default: "240"
       rallonge_row:
-        description: "Repos (espace vide) apres chaque Row with Obstacle, en unites. 360 = environ 6 s a vitesse Blitz, 220 = environ 3,7 s"
+        description: "Repos entre 2 Row with Obstacle (longueur de la section de repos), en unites. 220 = environ 3,7 s, 360 = environ 6 s. 0 = pas de repos"
         required: false
         default: "220"
       rallonge_racha:
@@ -31,7 +31,7 @@ on:
         required: false
         default: "240"
       rallonge_train_serre:
-        description: "Train serre (French pattern) : repos apres le pattern, en unites. 360 = environ 6 s. 0 = aucun"
+        description: "Train serre (French pattern) : repos apres le pattern (longueur de la section de repos), en unites. 360 = environ 6 s. 0 = pas de repos"
         required: false
         default: "360"
       barrieres:
@@ -452,7 +452,17 @@ jobs:
           if BKT in ('standard', 'roll', 'jump'):
               # la barriere du Train serre pointe vers un groupe qui tire au hasard roll / jump / standard :
               # on la fait pointer vers le sous-groupe du type voulu (meme methode que alterne_couloirs du TXT)
+              want_ = 'blocker_%s_group_place' % BKT
+              def has_desc(go_, nm_, depth_):
+                  for c_ in children_of(go_):
+                      if name_of(c_) == nm_:
+                          return True
+                      if depth_ > 0 and has_desc(c_, nm_, depth_ - 1):
+                          return True
+                  return False
               cand_b = []
+              seen_b = set()
+              all_t = []
               for tn_, o_ in comp_list(read_obj(go_bar)):
                   if tn_ != 'MonoBehaviour':
                       continue
@@ -460,21 +470,32 @@ jobs:
                   for q_ in range(28, len(raw_b) - 11, 4):
                       f_, pid_ = struct.unpack_from('<iq', raw_b, q_)
                       r_ = objs.get(pid_) if f_ == 0 else None
-                      if r_ is None or r_.type.name != 'Transform':
+                      if r_ is None or r_.type.name not in ('Transform', 'GameObject'):
                           continue
                       try:
-                          grp_ = deref(read_obj(r_).m_GameObject)
-                          subs_ = [k_ for k_ in children_of(grp_) if any(name_of(c_) == 'blocker_%s_group_place' % BKT for c_ in children_of(k_))]
+                          grp_ = r_ if r_.type.name == 'GameObject' else deref(read_obj(r_).m_GameObject)
+                          gname_ = name_of(grp_)
+                          if len(all_t) < 12:
+                              all_t.append('%s "%s"' % (r_.type.name, gname_))
+                          if grp_.path_id == go_bar.path_id or 'blocker' not in gname_.lower():
+                              continue
+                          kids_ = children_of(grp_)
+                          if (o_.path_id, q_) not in seen_b:
+                              seen_b.add((o_.path_id, q_))
+                              print('  barriere Train serre : MB %d offset %d -> %s "%s", enfants %s' % (o_.path_id, q_, r_.type.name, gname_, [name_of(k_) for k_ in kids_][:10]))
+                          subs_ = [k_ for k_ in kids_ if has_desc(k_, want_, 2)]
                       except SystemExit:
                           raise
                       except Exception:
                           continue
                       if len(subs_) == 1:
-                          cand_b.append((o_, raw_b, q_, name_of(grp_), subs_[0]))
-              print('  barriere Train serre : %d groupe(s) de barrieres reference(s) %s' % (len(cand_b), [c_[3] for c_ in cand_b]))
+                          cand_b.append((o_, raw_b, q_, gname_, subs_[0], r_.type.name))
+              if not seen_b:
+                  print('  barriere Train serre : aucune reference vers un groupe "blocker" ; references vues :', all_t)
               if len(cand_b) == 1:
-                  o_, raw_b, q_, gname_, sub_g = cand_b[0]
-                  new_b = raw_b[:q_ + 4] + struct.pack('<q', transform_of(sub_g).path_id) + raw_b[q_ + 12:]
+                  o_, raw_b, q_, gname_, sub_g, ptype_ = cand_b[0]
+                  tgt_id = transform_of(sub_g).path_id if ptype_ == 'Transform' else sub_g.path_id
+                  new_b = raw_b[:q_ + 4] + struct.pack('<q', tgt_id) + raw_b[q_ + 12:]
                   if not hasattr(o_, 'set_raw_data'):
                       die('cette version de UnityPy ne sait pas ecrire les donnees brutes')
                   o_.set_raw_data(new_b)
@@ -489,7 +510,7 @@ jobs:
                       print('  (m_IsActive non lu : %r)' % (e_,))
                   print('  barriere Train serre : groupe "%s" -> sous-groupe "%s" (%s seulement)' % (gname_, name_of(sub_g), BKT))
               else:
-                  print('  ATTENTION : barriere Train serre non restreinte (structure inattendue), elle reste comme dans le jeu')
+                  print('  ATTENTION : barriere Train serre non restreinte (%d candidat(s)), elle reste comme dans le jeu' % len(cand_b))
           BK = os.environ.get('BARRIER_KIND', 'tout').strip().lower()
           if BK in ('standard', 'roll', 'jump'):
               # blocker_w_coins_group = sous-groupes (roll / jump / standard) tires au hasard : on ne garde que le type choisi
@@ -734,6 +755,27 @@ jobs:
               print('  Pogostick : section', nm_p)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Pogostick ignore :', e_)
+          # Repos : section de secours du jeu (_fallbackSection de DefaultRoute), jouee entre 2 patterns (Row with Obstacle, Train serre)
+          rest_item = None
+          try:
+              raw_dr = bytes(mono_of(go_route).get_raw_data())
+              f_fb, pid_fb = struct.unpack_from('<iq', raw_dr, 140)
+              r_fb = objs.get(pid_fb) if f_fb == 0 else None
+              if r_fb is None or r_fb.type.name != 'MonoBehaviour':
+                  raise SystemExit('section de secours non trouvee (%d, %d)' % (f_fb, pid_fb))
+              go_fb = deref(read_obj(r_fb).m_GameObject)
+              nm_fb = name_of(go_fb)
+              ptype_fb = objs[items_s[0][2][1]].type.name
+              if ptype_fb == 'MonoBehaviour':
+                  pp_fb = (0, pid_fb)
+              elif ptype_fb == 'GameObject':
+                  pp_fb = (0, go_fb.path_id)
+              else:
+                  raise SystemExit('type de reference des groupes inattendu : %s' % ptype_fb)
+              rest_item = (nm_fb.encode(), 0, pp_fb)
+              print('  section de repos (fallback du jeu) :', nm_fb, ', reference', ptype_fb)
+          except (SystemExit, Exception) as e_:
+              print('ATTENTION section de repos ignoree :', e_)
           # groupe special : 1 = bonus_short (Row with Obstacle), puis bonus_long, short_1_track, combined
           s_short = [i_ for i_ in items_s if i_[0] == b'routeSection_default_bonus_short']
           s_long = [i_ for i_ in items_s if i_[0] == b'routeSection_default_bonus_long']
@@ -746,11 +788,23 @@ jobs:
               for key_, it_ in extras:
                   smap[{'racha': 4, 'tops': 5, 'bsb': 8, 'pogo': 12}[key_]] = len(new_items)
                   new_items.append((it_[0], EXTRA_W, it_[2]))
+              rest_idx = None
+              if rest_item is not None:
+                  rest_idx = len(new_items)
+                  new_items.append((rest_item[0], EXTRA_W, rest_item[2]))
               open('statemap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(smap.items())))
               amap = {}                    # etat -> index de la 2e section (alternance : 1re, 2e, 1re, 2e ...)
               if 4 in smap: amap[4] = 0    # Racha Cuca : rampe puis obstacles (bonus_short)
               amap[14] = 1                 # Row obstacle + 3 rows : Row with Obstacle puis bonus_long (3 rows)
               # Blindado (etat 5) : pas d'alternance, le pattern est seul (comme dans le TXT)
+              def _n(k_):
+                  try:
+                      return int(os.environ.get(k_, '0').strip() or '0')
+                  except ValueError:
+                      return 0
+              if rest_idx is not None:
+                  if _n('ROW_EXTRA') > 0: amap[2] = rest_idx                  # Row with Obstacle : obstacle, repos, obstacle, repos ...
+                  if _n('TRAIN_EXTRA') > 0 and 8 in smap: amap[8] = rest_idx  # Train serre : pattern, repos, pattern ...
               open('altmap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(amap.items())))
               def ext_(k_):
                   try:
@@ -760,10 +814,10 @@ jobs:
               lens = {}
               ls_ = SEC_LEN.get('routeSection_default_bonus_short', 0)
               lt_ = SEC_LEN.get(keep_x[0][0].decode('latin1'), 0)
-              if ls_ and ext_('ROW_EXTRA'): lens[2] = ls_ + ext_('ROW_EXTRA'); lens[14] = ls_ + ext_('ROW_EXTRA')
+              if 2 in amap: lens[16 + 2] = ext_('ROW_EXTRA')           # longueur de la section de repos apres une Row
               if ls_ and ext_('RACHA_EXTRA') and 4 in smap: lens[16 + 4] = ls_ + ext_('RACHA_EXTRA')
               if lt_ and ext_('TUN_EXTRA'): lens[7] = lt_ + ext_('TUN_EXTRA')
-              if 8 in smap and ext_('TRAIN_EXTRA'): lens[8] = 1500 + ext_('TRAIN_EXTRA')   # Train serre : 1500 (TXT) + repos
+              if 8 in amap: lens[16 + 8] = ext_('TRAIN_EXTRA')         # longueur de la section de repos apres le Train serre
               open('lengths.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(lens.items())))
               print('  longueurs imposees au tirage (index:longueur) :', lens, '(bonus_short=%d, tunnel=%d)' % (ls_, lt_))
               print('  table etat -> index :', smap)
