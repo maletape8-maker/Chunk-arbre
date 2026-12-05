@@ -277,6 +277,10 @@ jobs:
           go_sec_bl = find_go(5537, 'routeSection_default_bonus_long')
           go_ch_bl = find_go(6206, 'routeChunk_default_bonus_long')
           gone = set()
+          dead = set()
+          DELETE = os.environ.get('DELETE', '1') == '1'
+          MERGE = os.environ.get('MERGE', '0') == '1'
+          print('variante : MERGE=%s DELETE=%s' % (MERGE, DELETE))
           pending = {}
           def collect(go_reader, tgt):
               tgt.add(go_reader.path_id)
@@ -287,7 +291,7 @@ jobs:
           def remove(parent, child, label):
               # on detache seulement (les objets restent dans le fichier : plus sur)
               print('  detache :', label, '(pathID %d)' % child.path_id)
-              collect(child, gone)
+              collect(child, dead if DELETE else gone)
               ptr = transform_of(parent)
               ent = pending.setdefault(ptr.path_id, [ptr, set()])
               ent[1].add(transform_of(child).path_id)
@@ -384,7 +388,7 @@ jobs:
               cands_e = find_track_list(raw_e, ids)
               if len(cands_e) != 1:
                   die('%s : liste _trackObjects non retrouvee (%s)' % (name_of(go_pc), cands_e))
-              nr_e, a_e, b_e = rewrite_track_list(raw_e, cands_e[0], lambda pid: pid not in gone)
+              nr_e, a_e, b_e = rewrite_track_list(raw_e, cands_e[0], lambda pid: pid not in gone and pid not in dead)
               print('  %s _trackObjects : %d -> %d' % (name_of(go_pc), a_e, b_e))
               set_raw(mb_e, nr_e)
           # groupe expert : retrouver les sections short_1_track et combined
@@ -419,7 +423,13 @@ jobs:
           if len(s_short) != 1 or len(s_long) != 1:
               die('groupe special : bonus_short/bonus_long introuvables (%s)' % [i_[0] for i_ in items_s])
           w = s_short[0][1] if s_short[0][1] > 0 else 1
-          new_items = [(it_[0], w, it_[2]) for it_ in (s_short[0], s_long[0], keep_x[0], keep_x[1])]
+          if MERGE:
+              new_items = [(it_[0], w, it_[2]) for it_ in (s_short[0], s_long[0], keep_x[0], keep_x[1])]
+              route_groups = [(0, mb_special.path_id)]
+          else:
+              new_items = [s_short[0], s_long[0]]
+              set_raw(mb_expert, build_group(head_x, keep_x))
+              route_groups = [(0, mb_expert.path_id), (0, mb_special.path_id)]
           print('  groupe special : %d -> %d sections, ordre :' % (len(items_s), len(new_items)), [i_[0].decode('latin1') for i_ in new_items])
           set_raw(mb_special, build_group(head_s, new_items))
           # DefaultRoute : un seul groupe (le special)
@@ -429,11 +439,15 @@ jobs:
               NEW_DIST = int(rd_) if rd_ else 240
           except ValueError:
               die('distance_repos doit etre un nombre')
-          new_raw, old_dist, old_groups = patch_default_route(mb_route.get_raw_data(), [(0, mb_special.path_id)], NEW_DIST)
+          new_raw, old_dist, old_groups = patch_default_route(mb_route.get_raw_data(), route_groups, NEW_DIST)
           if mb_special.path_id not in [g[1] for g in old_groups]:
               die('le groupe special est absent de la route par defaut')
-          print('  route : %d groupes -> 1, distance %d -> %d' % (len(old_groups), old_dist, NEW_DIST))
+          print('  route : %d groupes -> %d, distance %d -> %d' % (len(old_groups), len(route_groups), old_dist, NEW_DIST))
           set_raw(mb_route, new_raw)
+          for pid in dead:
+              if pid not in objs:
+                  die('objet %d deja absent' % pid)
+              del objs[pid]
           # sauvegarde
           if in_bundle:
               try:
@@ -454,8 +468,8 @@ jobs:
           af2 = pick_resources(env2)
           if af2 is None:
               die('controle : resources.assets introuvable dans le fichier regenere')
-          if len(af2.objects) != n_before:
-              die('controle : %d objets au lieu de %d' % (len(af2.objects), n_before))
+          if len(af2.objects) != n_before - len(dead):
+              die('controle : %d objets au lieu de %d' % (len(af2.objects), n_before - len(dead)))
           print('controle : relecture OK, %d objets' % len(af2.objects))
           with zipfile.ZipFile('game_tm.ipa', 'w') as zo:
               for item in z.infolist():
@@ -465,7 +479,14 @@ jobs:
           os.replace('game_tm.ipa', 'game.ipa')
           print('game.ipa mis a jour : groupe de sections pret.')
           PYEOF
-          python3 -u training.py
+          # variante 1 : structure de l'ancien script Full Route (2 groupes, objets supprimes, distance 0)
+          cp orig.ipa game.ipa
+          MERGE=0 DELETE=1 REST_DISTANCE=0 python3 -u training.py
+          mv game.ipa v1_ancienne_structure.ipa
+          # variante 2 : groupe unique fusionne, objets supprimes
+          cp orig.ipa game.ipa
+          MERGE=1 DELETE=1 python3 -u training.py
+          mv game.ipa v2_groupe_fusionne.ipa
       - name: Etape 2 - crochet Training Mode
         run: |
           pip install capstone
@@ -643,16 +664,17 @@ jobs:
                   zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
           print('patched.ipa ecrit :', os.path.getsize('patched.ipa'), 'octets')
           PYEOF
-          cp game.ipa test1_sections_seulement.ipa
+          cp v1_ancienne_structure.ipa game.ipa
           python3 tool2.py
-          mv patched.ipa test3_sections_et_crochet.ipa
-          cp orig.ipa game.ipa
+          mv patched.ipa v1_ancienne_structure_AVEC_crochet.ipa
+          cp v2_groupe_fusionne.ipa game.ipa
           python3 tool2.py
-          mv patched.ipa test2_crochet_seulement.ipa
+          mv patched.ipa v2_groupe_fusionne_AVEC_crochet.ipa
       - uses: actions/upload-artifact@v5
         with:
           name: ipa-tests
           path: |
-            test1_sections_seulement.ipa
-            test2_crochet_seulement.ipa
-            test3_sections_et_crochet.ipa
+            v1_ancienne_structure.ipa
+            v2_groupe_fusionne.ipa
+            v1_ancienne_structure_AVEC_crochet.ipa
+            v2_groupe_fusionne_AVEC_crochet.ipa
