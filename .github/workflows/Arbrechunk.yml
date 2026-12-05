@@ -62,6 +62,7 @@ jobs:
         env:
           REST_DISTANCE: ${{ inputs.distance_repos }}
         run: |
+          cp game.ipa orig.ipa
           pip install UnityPy
           cat > training.py <<'PYEOF'
           import struct
@@ -642,8 +643,16 @@ jobs:
                   zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
           print('patched.ipa ecrit :', os.path.getsize('patched.ipa'), 'octets')
           PYEOF
+          cp game.ipa test1_sections_seulement.ipa
           python3 tool2.py
+          mv patched.ipa test3_sections_et_crochet.ipa
+          cp orig.ipa game.ipa
+          python3 tool2.py
+          mv patched.ipa test2_crochet_seulement.ipa
       - uses: actions/upload-artifact@v5
         with:
-          name: patched-ipa
-          path: patched.ipa
+          name: ipa-tests
+          path: |
+            test1_sections_seulement.ipa
+            test2_crochet_seulement.ipa
+            test3_sections_et_crochet.ipa
