@@ -479,14 +479,7 @@ jobs:
           os.replace('game_tm.ipa', 'game.ipa')
           print('game.ipa mis a jour : groupe de sections pret.')
           PYEOF
-          # variante 1 : structure de l'ancien script Full Route (2 groupes, objets supprimes, distance 0)
-          cp orig.ipa game.ipa
-          MERGE=0 DELETE=1 REST_DISTANCE=0 python3 -u training.py
-          mv game.ipa v1_ancienne_structure.ipa
-          # variante 2 : groupe unique fusionne, objets supprimes
-          cp orig.ipa game.ipa
           MERGE=1 DELETE=1 python3 -u training.py
-          mv game.ipa v2_groupe_fusionne.ipa
       - name: Etape 2 - crochet Training Mode
         run: |
           pip install capstone
@@ -525,9 +518,8 @@ jobs:
               br('bne', 'b.ne')
               e(ldrb(17, 16, idx), 'ldrb')
               br('cbz17w', 'cbz')
-              e(cmp32i(17, 2), 'cmp')
-              br('bhs', 'b.hs')
-              e(sub32(17, 17, 1), 'sub')
+              e(sub32(17, 17, 2), 'sub')
+              br('cbnz17w', 'cbnz')
               e(ldr64(16, 19, 0x40), 'ldr')
               br('cbz16', 'cbz')
               e(ldr64(16, 16, 0x10), 'ldr')
@@ -549,6 +541,7 @@ jobs:
                   d = done - i
                   if kind == 'cbz16': w[i] = 0xB4000000 | (d << 5) | 16
                   elif kind == 'cbz17w': w[i] = 0x34000000 | (d << 5) | 17
+                  elif kind == 'cbnz17w': w[i] = 0x35000000 | (d << 5) | 17
                   elif kind == 'bne': w[i] = 0x54000000 | (d << 5) | 1
                   elif kind == 'bhs': w[i] = 0x54000000 | (d << 5) | 2
               return w, m
@@ -664,17 +657,8 @@ jobs:
                   zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
           print('patched.ipa ecrit :', os.path.getsize('patched.ipa'), 'octets')
           PYEOF
-          cp v1_ancienne_structure.ipa game.ipa
           python3 tool2.py
-          mv patched.ipa v1_ancienne_structure_AVEC_crochet.ipa
-          cp v2_groupe_fusionne.ipa game.ipa
-          python3 tool2.py
-          mv patched.ipa v2_groupe_fusionne_AVEC_crochet.ipa
       - uses: actions/upload-artifact@v5
         with:
-          name: ipa-tests
-          path: |
-            v1_ancienne_structure.ipa
-            v2_groupe_fusionne.ipa
-            v1_ancienne_structure_AVEC_crochet.ipa
-            v2_groupe_fusionne_AVEC_crochet.ipa
+          name: patched-ipa
+          path: patched.ipa
