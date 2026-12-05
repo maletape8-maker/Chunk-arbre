@@ -574,7 +574,7 @@ jobs:
                   off = 0x20
                   for r in A + W + B:
                       info.append({'r': r, 'rec': off})
-                      off += 0x18
+                      off += 0x20
                   for d in info:
                       d['toff'] = off
                       off += (0x14 + 2 * len(d['r'][0]) + 7) & ~7
@@ -782,6 +782,10 @@ jobs:
                       else:
                           a.ldr_slot(4, 5, info[i]['r'][3])
                       a.bl(addr['MKROW'])
+                      if info[i]['r'][1] == 'imp':                          # Impossible Type : visible seulement si Training = Only Impossible
+                          getb(a, 1)
+                          a.e(A_str(0, 1, info[i]['rec'] + 0x18))
+                          a.bl(addr['SETIMP'])
                   a.e(A_ldp(22, 23, 0x10))
                   a.e(A_ldp_post(29, 30, 0x30))
                   a.e(RET)
@@ -856,6 +860,25 @@ jobs:
                           imp_rec = d['rec']
                       if d['r'][1] == 'train':
                           train_rec = d['rec']
+                  if imp_rec is not None:
+                      a = Asm(addr['SETIMP'])                           # ligne Impossible Type visible seulement si Training = Only Impossible
+                      a.e(A_stp_pre(29, 30, -0x20))
+                      a.e(A_add(29, 31, 0))
+                      a.e(A_str(19, 31, 0x10))
+                      getb(a, 19)
+                      a.e(A_ldr(0, 19, imp_rec + 0x18))
+                      a.e(0xB4000000 | (8 << 5) | 0)                    # cbz x0,+8
+                      a.e(A_movz(1, 0))
+                      a.bl(0xAF5168)                                    # get_gameObject
+                      a.e(A_ldrb(8, 19, train_rec))
+                      a.e(0x7100001F | (ONLY_IMP << 10) | (8 << 5))     # cmp w8,#ONLY_IMP
+                      a.e(0x1A9F17E1)                                   # cset w1,eq
+                      a.e(A_movz(2, 0))
+                      a.bl(0xAFCA2C)                                    # SetActive
+                      a.e(A_ldr(19, 31, 0x10))
+                      a.e(A_ldp_post(29, 30, 0x20))
+                      a.e(RET)
+                      P['SETIMP'] = a.w
                   for i, d in enumerate(info):
                       ttl, kind, txt, icn, barst = d['r']
                       rec = d['rec']
@@ -908,13 +931,7 @@ jobs:
                               a.bl(addr['SHOWG'])
                               a.w[ci] = 0xB4000000 | ((len(a.w) - ci) << 5)
                               if imp_rec is not None:
-                                  a.e(A_ldr(0, 19, imp_rec + 0x10))
-                                  a.e(0xB4000000 | (6 << 5) | 0)        # cbz x0,+6 (pas de barre connue)
-                                  a.e(A_ldrb(8, 19, rec))
-                                  a.e(0x7100001F | (ONLY_IMP << 10) | (8 << 5))   # cmp w8,#ONLY_IMP
-                                  a.e(0x1A9F07E1)                       # cset w1,ne   (barre visible sauf si Only Impossible)
-                                  a.e(A_movz(2, 0))
-                                  a.bl(0xAFCA2C)                        # SetActive(barre, visible)
+                                  a.bl(addr['SETIMP'])                  # montre/cache la ligne Impossible Type
                               a.e(A_ldr(19, 31, 0x10))
                               a.e(A_ldp_post(29, 30, 0x20))
                               a.e(RET)
@@ -993,6 +1010,10 @@ jobs:
                       else:
                           a.ldr_slot(4, 5, info[i]['r'][3])
                       a.bl(addr['MKROW'])
+                      if info[i]['r'][1] == 'imp':                          # Impossible Type : visible seulement si Training = Only Impossible
+                          getb(a, 1)
+                          a.e(A_str(0, 1, info[i]['rec'] + 0x18))
+                          a.bl(addr['SETIMP'])
                   a.e(A_ldp(22, 23, 0x10))
                   a.e(A_ldp_post(29, 30, 0x30))
                   a.e(RET)
@@ -1052,6 +1073,7 @@ jobs:
                   a.e(A_mov(0, 20))
                   a.e(A_mov(1, 21))
                   a.bl(0x43FA40)                                        # InitButton(nouvelle ligne)
+                  a.e(A_mov(0, 20))                                     # renvoie la ligne creee
                   a.e(A_ldp(22, 23, 0x20))
                   a.e(A_ldp(20, 21, 0x10))
                   a.e(A_ldp_post(29, 30, 0x60))
@@ -1064,6 +1086,8 @@ jobs:
                       nm += ['TTLS', 'SCOM', 'COPY', 'SHOWG', 'MKROW', 'HOOKW']
                       if plan(n)[3]:
                           nm += ['ICNS']
+                      if any(d['r'][1] == 'imp' for d in plan(n)[0]):
+                          nm += ['SETIMP']
                       for i, d in enumerate(plan(n)[0]):
                           nm += ['C%d' % i, 'S%d' % i, 'T%d' % i, 'O%d' % i]
                           if d['r'][2]:
