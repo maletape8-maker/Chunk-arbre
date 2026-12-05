@@ -21,7 +21,7 @@ on:
       rallonge_row:
         description: "Espace en plus apres chaque Row with Obstacle (unites). 90 = environ 1,5 s a vitesse Blitz. 0 = aucun"
         required: false
-        default: "0"
+        default: "180"
       rallonge_racha:
         description: "Racha Cuca : espace apres l'obstacle avant la nouvelle rampe (unites). 60 = environ 1 s"
         required: false
@@ -29,7 +29,7 @@ on:
       rallonge_tunnel:
         description: "Tunnel : espace apres chaque tunnel (unites). 120 = environ 2 s"
         required: false
-        default: "0"
+        default: "240"
       variantes_bonus_long:
         description: "Variante(s) du sol de bonus_long (utilise par Full Route et Blindado). 2 = comme avant. 1,3,4 = pieces comme dans l'ancien pattern train en mouvement"
         required: false
@@ -402,6 +402,33 @@ jobs:
           for i_, k_ in enumerate(kids_c):
               if i_ != 2:
                   remove(rz_c, k_, 'combined > randomizer > %s' % name_of(k_))
+          print('chunk s-b-s-b (Train serre / French pattern) : ajout d une barriere au milieu, collee aux 2 trains du debut')
+          go_ch_b = find_go(0, 'routeChunk_default_4_units_3_tracks_s-b-s-b')
+          go_tut = find_go(0, 'routeChunk_default_2_tracks_start')
+          cand_j = [c_ for c_ in children_of(go_tut) if name_of(c_) == 'blocker_group_place']
+          if len(cand_j) != 1:
+              die('2_tracks_start : blocker_group_place trouve %d fois (1 attendu)' % len(cand_j))
+          go_bar = cand_j[0]
+          n_monos_bar = len([1 for tn_, o_ in comp_list(read_obj(go_bar)) if tn_ == 'MonoBehaviour'])
+          print('  barriere source : %d MonoBehaviour' % n_monos_bar)
+          tf_bar = transform_of(go_bar)
+          tf_obst = transform_of(go_tut)
+          tf_ch = transform_of(go_ch_b)
+          ent_t = pending.setdefault(tf_obst.path_id, [tf_obst, set()])
+          ent_t[1].add(tf_bar.path_id)
+          try:
+              t_ch = tf_ch.read_typetree()
+              t_ch['m_Children'].append({'m_FileID': 0, 'm_PathID': tf_bar.path_id})
+              tf_ch.save_typetree(t_ch)
+              t_bar = tf_bar.read_typetree()
+              t_bar['m_Father'] = {'m_FileID': 0, 'm_PathID': tf_ch.path_id}
+              t_bar['m_LocalPosition'] = {'x': 0.0, 'y': 0.0, 'z': 0.0}
+              tf_bar.save_typetree(t_bar)
+          except SystemExit:
+              raise
+          except Exception as e_:
+              die('rattachement de la barriere impossible (%r)' % (e_,))
+          print('  barriere (pathID %d) : 2_tracks_start -> s-b-s-b, x=0 z=0' % go_bar.path_id)
           print('chunk epic (Blindado) : on ne garde que roofRun (plus de groundRun)')
           go_ch_epic = find_go(0, 'routeChunk_default_epic')
           rnd_e = one(go_ch_epic, 'Randomizer', 'epic')
@@ -414,6 +441,60 @@ jobs:
                   die('cette version de UnityPy ne sait pas ecrire les donnees brutes')
               reader.set_raw_data(data)
           ids = set(objs.keys())
+          mb_c = mono_of(go_ch_b)
+          raw_c = bytes(mb_c.get_raw_data())
+          cands_c = find_track_list(raw_c, ids)
+          child_set = set()
+          for c_ in children_of(go_ch_b):
+              if c_.path_id == go_bar.path_id:
+                  continue
+              child_set.add(c_.path_id)
+              child_set.add(transform_of(c_).path_id)
+              for tn_, o_ in comp_list(read_obj(c_)):
+                  child_set.add(o_.path_id)
+          info_c = []
+          for q0 in cands_c:
+              n0 = struct.unpack_from('<i', raw_c, q0)[0]
+              pids_c = [struct.unpack_from('<iq', raw_c, q0 + 4 + 12 * k_)[1] for k_ in range(n0)]
+              ov = sum(1 for p_ in pids_c if p_ in child_set)
+              tys = sorted({objs[p_].type.name for p_ in pids_c})
+              print('  candidat liste @%d : n=%d, recouvrement avec les enfants=%d, types=%s' % (q0, n0, ov, tys))
+              info_c.append((ov, n0, q0, pids_c))
+          if not info_c:
+              die('s-b-s-b : aucune liste _trackObjects trouvee')
+          best_c = max(info_c, key=lambda i_: (i_[0], i_[1]))
+          if best_c[0] == 0:
+              die('s-b-s-b : aucune liste ne recouvre les enfants du chunk')
+          q0, n0, pids_c = best_c[2], best_c[1], best_c[3]
+          ov_types = {objs[p_].type.name for p_ in pids_c if p_ in child_set}
+          if len(ov_types) != 1:
+              die('s-b-s-b : _trackObjects de types mixtes %s' % sorted(ov_types))
+          t0 = ov_types.pop()
+          if t0 == 'GameObject':
+              new_pid = go_bar.path_id
+          elif t0 == 'Transform':
+              new_pid = tf_bar.path_id
+          elif t0 == 'MonoBehaviour':
+              listed_scripts = set()
+              for c_ in children_of(go_ch_b):
+                  if c_.path_id == go_bar.path_id or name_of(c_) != 'blocker_group_place':
+                      continue
+                  for tn_, o_ in comp_list(read_obj(c_)):
+                      if tn_ == 'MonoBehaviour' and o_.path_id in pids_c:
+                          listed_scripts.add(struct.unpack_from('<iq', bytes(o_.get_raw_data()), 16))
+              print('  scripts listes pour les barrieres :', sorted(listed_scripts))
+              if len(listed_scripts) != 1:
+                  die('s-b-s-b : %d script(s) distinct(s) pour les barrieres deja listees (1 attendu)' % len(listed_scripts))
+              cands_m = [o_ for tn_, o_ in comp_list(read_obj(go_bar))
+                         if tn_ == 'MonoBehaviour' and struct.unpack_from('<iq', bytes(o_.get_raw_data()), 16) in listed_scripts]
+              if len(cands_m) != 1:
+                  die('s-b-s-b : %d MonoBehaviour de la nouvelle barriere avec ce script (1 attendu)' % len(cands_m))
+              new_pid = cands_m[0].path_id
+          else:
+              die('s-b-s-b : type inattendu dans _trackObjects : %s' % t0)
+          new_c = raw_c[:q0] + w_i32(n0 + 1) + raw_c[q0 + 4:q0 + 4 + 12 * n0] + w_pptr((0, new_pid)) + raw_c[q0 + 4 + 12 * n0:]
+          set_raw(mb_c, new_c)
+          print('  s-b-s-b _trackObjects (%s) : %d -> %d' % (t0, n0, n0 + 1))
           for go_pc in [go_ch_short, go_ch_bl, go_ch_t1, go_ch_cb, go_ch_epic]:
               mb_e = mono_of(go_pc)
               raw_e = mb_e.get_raw_data()
@@ -503,15 +584,16 @@ jobs:
               if len(hits) != 1:
                   die('chunk %s : %d section(s) trouvee(s) (1 attendue) : %s' % (chunk_name, len(hits), hits))
               return hits[0]
-          def open_extra(go_s, length=0):
+          def open_extra(go_s, length=0, opened=True):
               mb_o = mono_of(go_s)
               b_o = bytearray(mb_o.get_raw_data())
               z_o = struct.unpack_from('<i', b_o, 32)[0]
               a_o = b_o[36]
               if len(b_o) < 48 or z_o < 0 or z_o > 1000000 or a_o not in (0, 1):
                   raise ValueError('valeurs inattendues (zMinimum=%d, zMaximumActive=%d, taille %d)' % (z_o, a_o, len(b_o)))
-              struct.pack_into('<i', b_o, 32, 50)
-              b_o[36] = 0
+              if opened:
+                  struct.pack_into('<i', b_o, 32, 50)
+                  b_o[36] = 0
               if length:
                   la_o, lc_o = struct.unpack_from('<ii', b_o, len(b_o) - 8)
                   if la_o != lc_o or la_o < 100 or la_o > 20000:
@@ -519,7 +601,8 @@ jobs:
                   struct.pack_into('<ii', b_o, len(b_o) - 8, length, length)
                   print('  section %s : longueur %d -> %d' % (name_of(go_s), la_o, length))
               set_raw(mb_o, bytes(b_o))
-              print('  section %s : _zMinimum %d -> 50, _zMaximumActive %d -> 0' % (name_of(go_s), z_o, a_o))
+              if opened:
+                  print('  section %s : _zMinimum %d -> 50, _zMaximumActive %d -> 0' % (name_of(go_s), z_o, a_o))
           extras = []     # (cle, item)
           # Racha Cuca
           try:
@@ -543,6 +626,28 @@ jobs:
               print('  Blindado (Epic seulement) : section', nm_t)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Blindado (Epic) ignore :', e_)
+          # Train serre (Pièce colle / French pattern) : chunk s-b-s-b, longueur 1500 (comme le TXT)
+          try:
+              nm_b = section_of_chunk('routeChunk_default_4_units_3_tracks_s-b-s-b')
+              it_b = find_group_items(lambda n_: n_ == nm_b.encode())
+              if len(it_b) != 1:
+                  raise SystemExit('section %s : %d entree(s) dans les groupes' % (nm_b, len(it_b)))
+              open_extra(find_go(0, nm_b), 1500)
+              extras.append(('bsb', it_b[0]))
+              print('  Train serre (French pattern) : section', nm_b)
+          except (SystemExit, ValueError) as e_:
+              print('ATTENTION Train serre ignore :', e_)
+          # Pogostick (Only Pogo) : section pogostick_start, longueur 600 (comme le TXT, sans toucher zMinimum)
+          try:
+              nm_p = 'routeSection_default_pogostick_start'
+              it_p = find_group_items(lambda n_: n_ == nm_p.encode())
+              if len(it_p) != 1:
+                  raise SystemExit('section %s : %d entree(s) dans les groupes' % (nm_p, len(it_p)))
+              open_extra(find_go(5539, nm_p), 600, False)
+              extras.append(('pogo', it_p[0]))
+              print('  Pogostick : section', nm_p)
+          except (SystemExit, ValueError) as e_:
+              print('ATTENTION Pogostick ignore :', e_)
           # groupe special : 1 = bonus_short (Row with Obstacle), puis bonus_long, short_1_track, combined
           s_short = [i_ for i_ in items_s if i_[0] == b'routeSection_default_bonus_short']
           s_long = [i_ for i_ in items_s if i_[0] == b'routeSection_default_bonus_long']
@@ -551,13 +656,14 @@ jobs:
           w = s_short[0][1] if s_short[0][1] > 0 else 1
           if MERGE:
               new_items = [(it_[0], w, it_[2]) for it_ in (s_short[0], s_long[0], keep_x[0], keep_x[1])]
-              smap = {2: 0, 7: 2}          # etat Training -> index dans le groupe (Row with Obstacle, Tunnel)
+              smap = {2: 0, 6: 1, 7: 2, 14: 0}   # etat Training -> index dans le groupe : 2 Row, 6 3 Rows (bonus_long), 7 Tunnel, 14 Row + 3 Rows
               for key_, it_ in extras:
-                  smap[{'racha': 4, 'tops': 5}[key_]] = len(new_items)
+                  smap[{'racha': 4, 'tops': 5, 'bsb': 8, 'pogo': 12}[key_]] = len(new_items)
                   new_items.append((it_[0], EXTRA_W, it_[2]))
               open('statemap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(smap.items())))
               amap = {}                    # etat -> index de la 2e section (alternance : 1re, 2e, 1re, 2e ...)
               if 4 in smap: amap[4] = 0    # Racha Cuca : rampe puis obstacles (bonus_short)
+              amap[14] = 1                 # Row obstacle + 3 rows : Row with Obstacle puis bonus_long (3 rows)
               # Blindado (etat 5) : pas d'alternance, le pattern est seul (comme dans le TXT)
               open('altmap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(amap.items())))
               def ext_(k_):
@@ -568,7 +674,7 @@ jobs:
               lens = {}
               ls_ = SEC_LEN.get('routeSection_default_bonus_short', 0)
               lt_ = SEC_LEN.get(keep_x[0][0].decode('latin1'), 0)
-              if ls_ and ext_('ROW_EXTRA'): lens[2] = ls_ + ext_('ROW_EXTRA')
+              if ls_ and ext_('ROW_EXTRA'): lens[2] = ls_ + ext_('ROW_EXTRA'); lens[14] = ls_ + ext_('ROW_EXTRA')
               if ls_ and ext_('RACHA_EXTRA') and 4 in smap: lens[16 + 4] = ls_ + ext_('RACHA_EXTRA')
               if lt_ and ext_('TUN_EXTRA'): lens[7] = lt_ + ext_('TUN_EXTRA')
               open('lengths.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(lens.items())))
