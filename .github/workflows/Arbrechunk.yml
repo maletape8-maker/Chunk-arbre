@@ -27,6 +27,70 @@ on:
         description: "Tag d'une Release de ce depot qui contient l'IPA (marche meme en prive)"
         required: false
         default: ""
+      icon_blitz:
+        description: "Icone Blitz x2 : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_training:
+        description: "Icone Training Mode : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_impossible:
+        description: "Icone Impossible Type : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_invincible:
+        description: "Icone Invincibilite : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_wordhunt:
+        description: "Icone WordHunt : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_graphics:
+        description: "Icone Graphics Quality : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_fps:
+        description: "Icone FPS : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_touch:
+        description: "Icone New Touch Mod : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_aa:
+        description: "Icone Anti-Aliasing : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_stretch:
+        description: "Icone Screen Stretch : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_nocoin:
+        description: "Icone No Coin See : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_theme:
+        description: "Icone Theme Map : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_lite:
+        description: "Icone Lite Mode : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_timer:
+        description: "Icone Timer : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_fpscounter:
+        description: "Icone FPS Counter : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
+      icon_fingers:
+        description: "Icone Suivi Des Doigts : lien MediaFire (ou direct) de l'image PNG, vide = icone par defaut"
+        required: false
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -518,9 +582,23 @@ jobs:
                           cap = max(len(t) for t in d['r'][2])
                           d['boff'] = off
                           off += (0x14 + 2 * cap + 7) & ~7
+                  ico = []
+                  for key in ['blitz'] + [KEYS[d['r'][0]] for d in info]:
+                      if key in CUSTOM:
+                          ico.append((key, off))
+                          off += (0x14 + 2 * len('bysi_' + key) + 7) & ~7
                   if off > 4000:
                       sys.exit('ERREUR interne : bloc memoire trop grand (%d)' % off)
-                  return info, len(A), (off - 0x20 + 3) // 4 + 4
+                  return info, len(A), (off - 0x20 + 3) // 4 + 4, ico
+              ISTR = 16                                     # pas de la table des noms de sprites
+              KEYS = {'Blitz': 'blitz', 'Training Mode': 'training', 'Impossible Type': 'impossible', 'Invincibilit\u00e9': 'invincible',
+                      'WordHunt': 'wordhunt', 'Graphics Quality': 'graphics', 'FPS': 'fps', 'New Touch Mod': 'touch', 'Anti-Aliasing': 'aa',
+                      'Screen Stretch': 'stretch', 'No Coin See': 'nocoin', 'Theme Map': 'theme', 'Lite Mode': 'lite', 'Timer': 'timer',
+                      'FPS Counter': 'fpscounter', 'Suivi Des Doigts': 'fingers'}
+              try:
+                  CUSTOM = set(open('icons/keys.txt').read().split())      # icones telechargees par l'etape precedente
+              except Exception:
+                  CUSTOM = set()
               TSTR = 20                                     # pas de la table des titres
               assert max(len(t[0]) for t in ROWS_A + ROWS_B + [WORD_ROW]) < TSTR
               def table_words(txts, stride):
@@ -604,7 +682,8 @@ jobs:
                       a.ldr_slot(rd, rd, CLS_SLOT)
                       a.e(A_ldr(rd, rd, 0xB8))
                       a.e(A_ldr(rd, rd, STAT_OFF))
-                  info, nA, NINT = plan(n)
+                  info, nA, NINT, ICO = plan(n)
+                  ICOD = dict(ICO)
                   # (a2) MUTATE : titre Blitz, puis creation (une seule fois) du bloc memoire avec les titres et tampons des lignes
                   a = Asm(addr['MUTATE'])
                   a.e(A_stp_pre(29, 30, -0x30))
@@ -650,6 +729,13 @@ jobs:
                           if 'boff' in d:
                               a.e(A_add(0, 20, d['boff']))
                               a.e(A_str(21, 0, 0))
+                      for k, (key, ioff) in enumerate(ICO):
+                          a.e(A_add(0, 20, ioff))
+                          a.e(A_str(21, 0, 0))
+                          a.addr_of(1, addr['ICNS'])
+                          if k * ISTR:
+                              a.e(A_add(1, 1, k * ISTR))
+                          a.bl(addr['COPY'])
                       a.w[ci] = 0xB5000000 | ((len(a.w) - ci) << 5)
                   a.e(A_ldr(22, 31, 0x20))
                   a.e(A_ldp(20, 21, 0x10))
@@ -662,7 +748,11 @@ jobs:
                   a.e(A_add(29, 31, 0))
                   a.e(A_stp(22, 23, 0x10))
                   a.bl(addr['MUTATE'])
-                  a.ldr_slot(8, 8, ICON_SLOT)
+                  if n and 'blitz' in ICOD:
+                      getb(a, 8)
+                      a.e(A_add(8, 8, ICOD['blitz']))
+                  else:
+                      a.ldr_slot(8, 8, ICON_SLOT)
                   a.e(A_str(8, 21, 0x38))                               # icone (nom de sprite)
                   a.ldr_slot(22, 8, 0x2E1B640)
                   a.ldr_slot(0, 8, 0x2E06028)
@@ -686,7 +776,11 @@ jobs:
                       a.addr_of(1, addr['S%d' % i])
                       a.addr_of(2, addr['T%d' % i])
                       a.addr_of(3, addr['O%d' % i])
-                      a.ldr_slot(4, 5, info[i]['r'][3])
+                      if KEYS[info[i]['r'][0]] in ICOD:
+                          getb(a, 4)
+                          a.e(A_add(4, 4, ICOD[KEYS[info[i]['r'][0]]]))
+                      else:
+                          a.ldr_slot(4, 5, info[i]['r'][3])
                       a.bl(addr['MKROW'])
                   a.e(A_ldp(22, 23, 0x10))
                   a.e(A_ldp_post(29, 30, 0x30))
@@ -753,6 +847,8 @@ jobs:
                   a.e(RET)
                   P['SHOWG'] = a.w
                   P['TTLS'] = table_words([d['r'][0] for d in info], TSTR)
+                  if ICO:
+                      P['ICNS'] = table_words(['bysi_' + k for k, _ in ICO], ISTR)
                   imp_rec = None
                   train_rec = None
                   for i, d in enumerate(info):
@@ -864,6 +960,10 @@ jobs:
                   a.e(A_str(31, 21, 0x20))                              # plus de description
                   a.e(A_str(31, 21, 0x50))
                   a.e(A_str(31, 21, 0x58))
+                  if 'wordhunt' in ICOD:
+                      getb(a, 8)
+                      a.e(A_add(8, 8, ICOD['wordhunt']))
+                      a.e(A_str(8, 21, 0x38))
                   a.e(A_str(31, 21, 0x60))                              # (la case statique 0xB0 sert de racine au bloc memoire : le jeu l'a copiee ici)
                   a.ldr_slot(22, 8, 0x2E1B640)
                   a.ldr_slot(0, 8, 0x2E06028)
@@ -887,7 +987,11 @@ jobs:
                       a.addr_of(1, addr['S%d' % i])
                       a.addr_of(2, addr['T%d' % i])
                       a.addr_of(3, addr['O%d' % i])
-                      a.ldr_slot(4, 5, info[i]['r'][3])
+                      if KEYS[info[i]['r'][0]] in ICOD:
+                          getb(a, 4)
+                          a.e(A_add(4, 4, ICOD[KEYS[info[i]['r'][0]]]))
+                      else:
+                          a.ldr_slot(4, 5, info[i]['r'][3])
                       a.bl(addr['MKROW'])
                   a.e(A_ldp(22, 23, 0x10))
                   a.e(A_ldp_post(29, 30, 0x30))
@@ -958,6 +1062,8 @@ jobs:
                   nm = ['CLICK0', 'STATE0', 'TCOM', 'OCOM', 'OVL0', 'TITLE0', 'MUTATE', 'HOOK1']
                   if n:
                       nm += ['TTLS', 'SCOM', 'COPY', 'SHOWG', 'MKROW', 'HOOKW']
+                      if plan(n)[3]:
+                          nm += ['ICNS']
                       for i, d in enumerate(plan(n)[0]):
                           nm += ['C%d' % i, 'S%d' % i, 'T%d' % i, 'O%d' % i]
                           if d['r'][2]:
@@ -1052,6 +1158,58 @@ jobs:
           # Debug : DebugSettings.get_IsAllowed renvoie toujours vrai (mov w0,#1 ; ret)
           0x341068 F44FBEA9FD7B01A9 20008052C0035FD6
           EOF
+      - name: Telecharger les icones (liens MediaFire)
+        if: ${{ inputs.mode == 'patch' }}
+        continue-on-error: true
+        env:
+          I_BLITZ: ${{ inputs.icon_blitz }}
+          I_TRAINING: ${{ inputs.icon_training }}
+          I_IMPOSSIBLE: ${{ inputs.icon_impossible }}
+          I_INVINCIBLE: ${{ inputs.icon_invincible }}
+          I_WORDHUNT: ${{ inputs.icon_wordhunt }}
+          I_GRAPHICS: ${{ inputs.icon_graphics }}
+          I_FPS: ${{ inputs.icon_fps }}
+          I_TOUCH: ${{ inputs.icon_touch }}
+          I_AA: ${{ inputs.icon_aa }}
+          I_STRETCH: ${{ inputs.icon_stretch }}
+          I_NOCOIN: ${{ inputs.icon_nocoin }}
+          I_THEME: ${{ inputs.icon_theme }}
+          I_LITE: ${{ inputs.icon_lite }}
+          I_TIMER: ${{ inputs.icon_timer }}
+          I_FPSCOUNTER: ${{ inputs.icon_fpscounter }}
+          I_FINGERS: ${{ inputs.icon_fingers }}
+        run: |
+          pip install pillow
+          cat > geticons.py <<'PYEOF'
+          import os, re, io, urllib.request
+          from PIL import Image
+          KEYS = ['blitz', 'training', 'impossible', 'invincible', 'wordhunt', 'graphics', 'fps', 'touch', 'aa', 'stretch', 'nocoin', 'theme', 'lite', 'timer', 'fpscounter', 'fingers']
+          os.makedirs('icons', exist_ok=True)
+          def fetch(u):
+              r = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
+              return urllib.request.urlopen(r, timeout=120).read()
+          ok = []
+          for k in KEYS:
+              url = os.environ.get('I_' + k.upper(), '').strip()
+              if not url:
+                  continue
+              try:
+                  if 'mediafire.com' in url and 'download' not in url.split('/')[2]:
+                      page = fetch(url).decode('utf-8', 'replace')
+                      m = re.search(r'https://download[0-9]*\.mediafire\.com/[^"\'<> ]+', page)
+                      if not m:
+                          raise Exception('lien MediaFire non resolu')
+                      url = m.group(0).replace('&amp;', '&')
+                  im = Image.open(io.BytesIO(fetch(url))).convert('RGBA')
+                  im.save('icons/%s.png' % k)
+                  ok.append(k)
+                  print('icone OK :', k, im.size)
+              except Exception as e:
+                  print('ERREUR icone', k, ':', e)
+          open('icons/keys.txt', 'w').write('\n'.join(ok))
+          print('icones telechargees :', ok)
+          PYEOF
+          python3 geticons.py
       - name: Executer
         run: |
           LIGNES="${{ inputs.lignes }}" python3 tool.py "${{ inputs.mode }}"
@@ -1086,6 +1244,56 @@ jobs:
           for fn in ('resources.assets', 'resources.assets.resS', 'resources.resource'):
               if base + 'Data/' + fn in z.namelist():
                   open('udata/' + fn, 'wb').write(z.read(base + 'Data/' + fn))
+          CUSTOM = []
+          try:
+              CUSTOM = [k for k in open('icons/keys.txt').read().split() if os.path.exists('icons/%s.png' % k)]
+          except Exception:
+              pass
+          BASE = None
+          NEWSPR = []        # (nom, x, y, w, h) des sprites ajoutes a l'atlas
+          CELL = 128
+          def parse_entry(raw, p):
+              if p + 8 > len(raw):
+                  return None
+              ln = struct.unpack_from('<I', raw, p)[0]
+              if not 1 <= ln <= 64 or p + 4 + ln > len(raw):
+                  return None
+              nm = raw[p + 4:p + 4 + ln]
+              if not all(32 <= c < 127 for c in nm):
+                  return None
+              q = p + 4 + ln + ((-ln) % 4)
+              if q + 48 > len(raw):
+                  return None
+              v = struct.unpack_from('<12i', raw, q)
+              x, y, w, h = v[:4]
+              if not (0 <= x < 8192 and 0 <= y < 8192 and 0 < w <= 4096 and 0 < h <= 4096) or any(abs(t) > 4096 for t in v[4:]):
+                  return None
+              return q + 48
+          def find_list(raw, must=b'settings_facebook_icon'):
+              for p in range(4, len(raw) - 60, 4):
+                  n = struct.unpack_from('<i', raw, p - 4)[0]
+                  if not 3 <= n <= 5000:
+                      continue
+                  q, c = p, 0
+                  while c < n:
+                      e = parse_entry(raw, q)
+                      if e is None:
+                          break
+                      q, c = e, c + 1
+                  if c == n and (must in raw[p:q] or not must):
+                      return p, n, q
+              return None
+          def append_sprites(raw, sprites):
+              f = find_list(raw)
+              if f is None:
+                  raise Exception('liste de sprites introuvable dans l\'atlas')
+              p, n, e = f
+              add = b''
+              for nm, x, y, w, h in sprites:
+                  b = nm.encode()
+                  add += struct.pack('<I', len(b)) + b + b'\0' * ((-len(b)) % 4) + struct.pack('<12i', x, y, w, h, 0, 0, 0, 0, 0, 0, 0, 0)
+              return raw[:p - 4] + struct.pack('<i', n + len(sprites)) + raw[p:e] + add + raw[e:]
+
           env = UnityPy.load('udata/resources.assets')
           objs = {o.path_id: o for o in env.objects}
           print('objets :', len(objs))
@@ -1137,6 +1345,8 @@ jobs:
                   if ptr is None or ptr.file_id != 0 or ptr.path_id not in objs:
                       print("  [%s] texture de l'atlas %d hors de resources.assets (file_id=%s)" % (NAME, aid, getattr(ptr, 'file_id', None)))
                       continue
+                  if NAME == 'settings_facebook_icon' and BASE is None:
+                      BASE = (aid, ptr.path_id)
                   todo.setdefault(ptr.path_id, []).append((x, y, w, h, icon, NAME))
           if not todo:
               sys.exit('ERREUR : aucune texture modifiable. patched.ipa reste sans icone perso.')
@@ -1157,12 +1367,33 @@ jobs:
                   patch.paste(ic, ((w - nw) // 2, (h - nh) // 2))
                   img.paste(patch, (x, y))
                   print('  icone collee :', NAME)
+              if CUSTOM and BASE and pid == BASE[1]:
+                  cols = max(1, W // CELL)
+                  extra = ((len(CUSTOM) + cols - 1) // cols) * CELL
+                  canvas = Image.new('RGBA', (W, H + extra), (0, 0, 0, 0))
+                  canvas.paste(img, (0, 0))
+                  for j, k in enumerate(CUSTOM):
+                      ic = Image.open('icons/%s.png' % k).convert('RGBA')
+                      sc = min(CELL / ic.width, CELL / ic.height)
+                      ic = ic.resize((max(1, int(ic.width * sc)), max(1, int(ic.height * sc))), Image.LANCZOS)
+                      cx, cy = (j % cols) * CELL, H + (j // cols) * CELL
+                      canvas.paste(ic, (cx + (CELL - ic.width) // 2, cy + (CELL - ic.height) // 2))
+                      NEWSPR.append(('bysi_' + k, cx, cy, CELL, CELL))
+                  img = canvas
+                  print('  atlas agrandi : %dx%d -> %dx%d, %d icones perso' % (W, H, W, H + extra, len(CUSTOM)))
               try:
                   t.set_image(img, target_format=TextureFormat.RGBA32, mipmap_count=1)
               except TypeError:
                   t.m_TextureFormat = TextureFormat.RGBA32
                   t.image = img
               t.save()
+          if NEWSPR and BASE:
+              try:
+                  ao = objs[BASE[0]]
+                  ao.set_raw_data(append_sprites(ao.get_raw_data(), NEWSPR))
+                  print('sprites perso ajoutes a l\'atlas :', [n[0] for n in NEWSPR])
+              except Exception as e:
+                  print('ERREUR ajout des sprites perso :', e)
           out = env.file.save()
           print('resources.assets reecrit :', len(out), 'octets')
           with zipfile.ZipFile('patched_icon.ipa', 'w') as zo:
