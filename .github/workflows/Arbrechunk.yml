@@ -38,6 +38,10 @@ on:
         description: "Poids de tirage des sections Racha Cuca / Blindado dans Off et Full Route. 0 = jamais tirees (normal). Si le jeu plante a l'entree en partie, mets 1"
         required: false
         default: "0"
+      distance_generation:
+        description: "Changement de pattern plus rapide : distance (en unites) a laquelle le jeu genere la piste devant toi. Le jeu utilise 2000. 0 = ne pas toucher. Essaie 600, puis 400 si ca marche (plus petit = changement plus rapide mais la piste apparait plus pres de toi)"
+        required: false
+        default: "0"
 permissions:
   contents: read
 jobs:
@@ -983,6 +987,153 @@ jobs:
           PYEOF
           python3 tool2.py
           mv patched.ipa FINAL_training.ipa
+      - name: Etape 3 - distance de generation (changement de pattern plus rapide)
+        if: ${{ inputs.distance_generation != '0' }}
+        env:
+          GEN_DIST: ${{ inputs.distance_generation }}
+        run: |
+          cat > dist_patch.py <<'PYEOF'
+          import zipfile, struct, re, os, sys, plistlib
+          def die(msg):
+              sys.exit('ERREUR distance : ' + msg + '\nRien n\'est modifie.')
+          try:
+              TARGET = int(os.environ.get('GEN_DIST', '0').strip() or '0')
+          except ValueError:
+              die('distance_generation doit etre un nombre')
+          if TARGET == 0:
+              print('distance_generation = 0 : rien a faire')
+              sys.exit(0)
+          if TARGET < 300 or TARGET > 2000:
+              die('distance_generation doit etre entre 300 et 2000 (recu %d)' % TARGET)
+          # constantes de RouteBuilder (dump.cs) : DistanceToChunksSpawned / BuildStart / Ready
+          OLD = {2000: TARGET, 1200: int(round(TARGET * 0.6)), 1100: int(round(TARGET * 0.55))}
+          print('constantes :', OLD)
+          FUNCS = [('UpdateBuilder', 0x319964, 1188), ('ProcessBuildDirectives', 0x31FCF8, 808),
+                   ('BuildChunks', 0x320690, 424), ('SpawnNextChunk', 0x3201B4, 1244)]
+          def f32(v): return struct.unpack('<I', struct.pack('<f', float(v)))[0]
+          z = zipfile.ZipFile('FINAL_training.ipa')
+          plist_name = [n for n in z.namelist() if re.match(r'Payload/[^/]+\.app/Info\.plist$', n)][0]
+          base = plist_name[:-len('Info.plist')]
+          exe = plistlib.loads(z.read(plist_name))['CFBundleExecutable']
+          member = base + exe
+          data = bytearray(z.read(member))
+          magic = struct.unpack_from('>I', data, 0)[0]
+          slice_off = 0
+          if magic in (0xCAFEBABE, 0xCAFEBABF):
+              n = struct.unpack_from('>I', data, 4)[0]
+              found = None
+              for i in range(n):
+                  if magic == 0xCAFEBABE:
+                      cpu, sub, off, size, al = struct.unpack_from('>iiIII', data, 8 + 20 * i)
+                  else:
+                      cpu, sub, off, size, al, _r = struct.unpack_from('>iiQQII', data, 8 + 32 * i)
+                  if cpu == 0x0100000C:
+                      found = off
+              if found is None:
+                  die('pas de tranche arm64')
+              slice_off = found
+          if struct.unpack_from('<I', data, slice_off)[0] != 0xFEEDFACF:
+              die('ce n\'est pas un Mach-O 64 bits')
+          ncmds = struct.unpack_from('<I', data, slice_off + 16)[0]
+          segs = []
+          p = slice_off + 32
+          for _ in range(ncmds):
+              cmd, size = struct.unpack_from('<II', data, p)
+              if cmd == 0x19:
+                  name = bytes(data[p + 8:p + 24]).split(b'\0')[0].decode()
+                  vmaddr, vmsize, fileoff, filesize = struct.unpack_from('<QQQQ', data, p + 24)
+                  segs.append((name, vmaddr, vmsize, fileoff, filesize))
+              p += size
+          text = [s_ for s_ in segs if s_[0] == '__TEXT']
+          if not text or text[0][4] < 0xF20000:
+              die('segment __TEXT introuvable ou trop petit')
+          def foff(rva):
+              va = text[0][1] + rva
+              for name, vmaddr, vmsize, fileoff, filesize in segs:
+                  if vmaddr <= va < vmaddr + filesize:
+                      return slice_off + fileoff + (va - vmaddr)
+              die('RVA 0x%X hors du binaire' % rva)
+          hits = {k: 0 for k in OLD}
+          patches = []   # (offset, ancien mot, nouveau mot, texte)
+          for fname, rva, size in FUNCS:
+              o = foff(rva)
+              words = [struct.unpack_from('<I', data, o + 4 * k)[0] for k in range(size // 4)]
+              for k, w in enumerate(words):
+                  # movz : mov wN, #imm
+                  if (w & 0x7F800000) == 0x52800000:
+                      hw = (w >> 21) & 3
+                      imm = (w >> 5) & 0xFFFF
+                      rd = w & 31
+                      if hw == 0 and imm in OLD:
+                          nw = (w & ~(0xFFFF << 5)) | (OLD[imm] << 5)
+                          patches.append((o + 4 * k, w, nw, '%s +0x%X : mov #%d -> #%d' % (fname, 4 * k, imm, OLD[imm])))
+                          hits[imm] += 1
+                      elif hw == 1:
+                          for v in OLD:
+                              bits = f32(v)
+                              if (bits >> 16) != imm:
+                                  continue
+                              nb = f32(OLD[v]) & 0xFFFF0000
+                              if (bits & 0xFFFF) == 0:
+                                  nw = (w & ~(0xFFFF << 5)) | ((nb >> 16) << 5)
+                                  patches.append((o + 4 * k, w, nw, '%s +0x%X : float %d.0 -> %d.0' % (fname, 4 * k, v, OLD[v])))
+                                  hits[v] += 1
+                              else:
+                                  for j in range(k + 1, min(k + 4, len(words))):
+                                      w2 = words[j]
+                                      if (w2 & 0x7F800000) == 0x72800000 and (w2 & 31) == rd and ((w2 >> 21) & 3) == 0 and ((w2 >> 5) & 0xFFFF) == (bits & 0xFFFF):
+                                          nw = (w & ~(0xFFFF << 5)) | ((nb >> 16) << 5)
+                                          nw2 = (w2 & ~(0xFFFF << 5)) | ((nb & 0xFFFF) << 5)
+                                          patches.append((o + 4 * k, w, nw, '%s +0x%X : float %d.0 -> %d.0 (movz)' % (fname, 4 * k, v, OLD[v])))
+                                          patches.append((o + 4 * j, w2, nw2, '%s +0x%X : float %d.0 -> %d.0 (movk)' % (fname, 4 * j, v, OLD[v])))
+                                          hits[v] += 1
+                                          break
+                      elif hw == 0 and imm in [f32(v) & 0xFFFF for v in OLD if (f32(v) & 0xFFFF) != 0]:
+                          # variante : movz bas (ex 0x8000) puis movk haut
+                          for v in OLD:
+                              bits = f32(v)
+                              if (bits & 0xFFFF) != imm or imm == 0:
+                                  continue
+                              for j in range(k + 1, min(k + 4, len(words))):
+                                  w2 = words[j]
+                                  if (w2 & 0x7F800000) == 0x72800000 and (w2 & 31) == rd and ((w2 >> 21) & 3) == 1 and ((w2 >> 5) & 0xFFFF) == (bits >> 16):
+                                      nb = f32(OLD[v]) & 0xFFFF0000
+                                      nw = (w & ~(0xFFFF << 5)) | ((nb & 0xFFFF) << 5)
+                                      nw2 = (w2 & ~(0xFFFF << 5)) | ((nb >> 16) << 5)
+                                      patches.append((o + 4 * k, w, nw, '%s +0x%X : float %d.0 -> %d.0 (movz bas)' % (fname, 4 * k, v, OLD[v])))
+                                      patches.append((o + 4 * j, w2, nw2, '%s +0x%X : float %d.0 -> %d.0 (movk haut)' % (fname, 4 * j, v, OLD[v])))
+                                      hits[v] += 1
+                                      break
+                  # add / sub / cmp avec immediat 12 bits
+                  elif (w & 0x1F000000) == 0x11000000 and not (w >> 22) & 1:
+                      imm = (w >> 10) & 0xFFF
+                      if imm in OLD:
+                          nw = (w & ~(0xFFF << 10)) | (OLD[imm] << 10)
+                          patches.append((o + 4 * k, w, nw, '%s +0x%X : add/sub/cmp #%d -> #%d' % (fname, 4 * k, imm, OLD[imm])))
+                          hits[imm] += 1
+          print('occurrences trouvees :', hits)
+          for _, _, _, txt in patches:
+              print('  ', txt)
+          if not patches:
+              print('AUCUNE constante trouvee dans ces fonctions : binaire laisse tel quel (la distance de generation n\'est pas modifiee).')
+              sys.exit(0)
+          if hits[2000] == 0:
+              print('ATTENTION : la distance 2000 (DistanceToChunksSpawned) n\'a pas ete trouvee : binaire laisse tel quel.')
+              sys.exit(0)
+          for off_, old_w, new_w, _ in patches:
+              if struct.unpack_from('<I', data, off_)[0] != old_w:
+                  die('instruction inattendue a 0x%X' % off_)
+          for off_, old_w, new_w, _ in patches:
+              struct.pack_into('<I', data, off_, new_w)
+          with zipfile.ZipFile('FINAL_dist.ipa', 'w') as zo:
+              for item in z.infolist():
+                  content = bytes(data) if item.filename == member else z.read(item)
+                  zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
+          z.close()
+          os.replace('FINAL_dist.ipa', 'FINAL_training.ipa')
+          print('FINAL_training.ipa mis a jour : distance de generation reduite a %d.' % TARGET)
+          PYEOF
+          python3 -u dist_patch.py
       - uses: actions/upload-artifact@v5
         with:
           name: ipa-training
