@@ -1,4 +1,4 @@
-name: Training Mode en jeu V4 (Train serre standard + repos 6 s + distance generation) (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Blindado (Epic seulement), 7=Tunnel)
+name: Training Mode en jeu V5 (+ Only Impossible Closed/Open/3 Barrieres) (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Blindado (Epic seulement), 7=Tunnel)
 # A lancer sur l'IPA DEJA patche par ton workflow Blitz / Settings (celui qui a la ligne Training Mode).
 # Etape 1 : prepare le groupe de sections du jeu (bonus_short, bonus_long, short_1_track, combined).
 # Etape 2 : pose le crochet. Etat 1 = Row with Obstacle (1re section du groupe = bonus_short).
@@ -891,7 +891,26 @@ jobs:
           w = s_short[0][1] if s_short[0][1] > 0 else 1
           if MERGE:
               new_items = [(it_[0], w, it_[2]) for it_ in (s_short[0], s_long[0], keep_x[0], keep_x[1])]
-              smap = {2: 0, 6: 1, 7: 2, 14: 0}   # etat Training -> index dans le groupe : 2 Row, 6 3 Rows (bonus_long), 7 Tunnel, 14 Row + 3 Rows
+              # Only Impossible : Closed = jump, Open = roll, 3 Barrieres = standard (Row with Obstacle avec un seul type de barriere)
+              randmap = {}
+              try:
+                  src_r = find_go(0, 'blocker_w_coins_group')
+                  kids_r = children_of(src_r)
+                  print('  blocker_w_coins_group : enfants (ordre du jeu)', [name_of(k_) for k_ in kids_r])
+                  if len(kids_r) == 3:
+                      for st_, kind_ in ((9, 'jump'), (10, 'roll'), (11, 'standard')):
+                          hit_ = [i_ for i_, k_ in enumerate(kids_r) if any(name_of(c_) == 'blocker_%s_group_place' % kind_ for c_ in children_of(k_))]
+                          if len(hit_) == 1:
+                              randmap[st_] = hit_[0]
+                      print('  Only Impossible : etat -> index d\'enfant', randmap)
+                  else:
+                      print('ATTENTION Only Impossible ignore : %d enfants (3 attendus)' % len(kids_r))
+              except (SystemExit, Exception) as e_:
+                  print('ATTENTION Only Impossible ignore :', e_)
+              open('randmap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(randmap.items())))
+              smap = {2: 0, 6: 1, 7: 2, 14: 0}
+              for st_ in randmap:
+                  smap[st_] = 0   # etat Training -> index dans le groupe : 2 Row, 6 3 Rows (bonus_long), 7 Tunnel, 14 Row + 3 Rows
               for key_, it_ in extras:
                   smap[{'racha': 4, 'tops': 5, 'bsb': 8, 'pogo': 12}[key_]] = len(new_items)
                   new_items.append((it_[0], EXTRA_W, it_[2]))
@@ -910,7 +929,9 @@ jobs:
                   except ValueError:
                       return 0
               if rest_idx is not None:
-                  if _n('ROW_EXTRA') > 0: amap[2] = rest_idx                  # Row with Obstacle : obstacle, repos, obstacle, repos ...
+                  if _n('ROW_EXTRA') > 0:
+                      amap[2] = rest_idx                                      # Row with Obstacle : obstacle, repos, obstacle, repos ...
+                      for st_ in randmap: amap[st_] = rest_idx                # Only Impossible : pareil
                   if _n('TRAIN_EXTRA') > 0 and 8 in smap: amap[8] = rest_idx  # Train serre : pattern, repos, pattern ...
               open('altmap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(amap.items())))
               def ext_(k_):
@@ -922,6 +943,8 @@ jobs:
               ls_ = SEC_LEN.get('routeSection_default_bonus_short', 0)
               lt_ = SEC_LEN.get(keep_x[0][0].decode('latin1'), 0)
               if 2 in amap: lens[16 + 2] = ext_('ROW_EXTRA')           # longueur de la section de repos apres une Row
+              for st_ in randmap:
+                  if st_ in amap: lens[16 + st_] = ext_('ROW_EXTRA')
               if ls_ and ext_('RACHA_EXTRA') and 4 in smap: lens[16 + 4] = ls_ + ext_('RACHA_EXTRA')
               if lt_ and ext_('TUN_EXTRA'): lens[7] = lt_ + ext_('TUN_EXTRA')
               cyc = {}
@@ -1034,9 +1057,11 @@ jobs:
                   return {}
           AMAP = read_map('altmap.txt')
           CMAP = read_map('cyclemap.txt')
+          RMAP = read_map('randmap.txt')
           LMAP = read_map('lengths.txt')
           print('alternance :', AMAP, ' longueurs :', LMAP, ' cycles :', CMAP)
-          NDATA = 12 + 32       # mots de donnees a la fin du cave : 2 tables de 16 octets + 32 longueurs
+          RAND_OFF = [0]
+          NDATA = 12 + 32 + 1       # mots de donnees a la fin du cave : 2 tables de 16 octets + 32 longueurs
           def build(base, store_slot, sent, idx, resume, tb=0):
               """override du tirage de section selon l'etat Training (octet bloc+0x20).
               table 1 : etat -> index de la section dans le groupe (0xFF = tirage normal du jeu)
@@ -1104,6 +1129,32 @@ jobs:
               e(strw_i(9, 20, 0x6C), 'str')                 # _lengthMax
               done = len(w)
               w.append(b_(pc(), resume)); m.append('b')
+              # ---- cave Randomizer.PerformSelection (0x2FFC4C) : etats 9/10/11 = type de barriere impose ----
+              RAND_OFF[0] = len(w)
+              e(mov64(21, 0), 'mov')                        # instruction d'origine : mov x21,x0 (index tire au hasard)
+              w.append(adrp(16, pc(), CLS_SLOT, tb)); m.append('adrp')
+              e(ldr64(16, 16, CLS_SLOT & 0xFFF), 'ldr')
+              br('cbz16', 'cbz', 'rdone')
+              e(ldr64(16, 16, 0xB8), 'ldr')
+              br('cbz16', 'cbz', 'rdone')
+              e(ldr64(16, 16, 0xB0), 'ldr')
+              br('cbz16', 'cbz', 'rdone')
+              e(ldrb(17, 16, 0x20), 'ldrb')                 # etat Training
+              e(sub32(17, 17, 9), 'sub')
+              e(cmp32i(17, 3), 'cmp')
+              br('bhs', 'b.hs', 'rdone')                    # pas un etat 9/10/11
+              adr_to(16, 99)
+              e(ldrb_reg(23, 16, 17), 'ldrb')               # w23 = index de l'enfant voulu
+              e(cmp32i(23, 0xFF), 'cmp')
+              br('beq', 'b.eq', 'rdone')
+              e(ldr64(0, 20, 0x20), 'ldr')                  # transform du Randomizer
+              e(0xD2800001, 'mov')                          # mov x1,#0
+              w.append(b_(pc(), 0xB1D8F4, True)); m.append('bl')   # Transform.get_childCount
+              e(cmp32i(0, 3), 'cmp')
+              br('bne', 'b.ne', 'rdone')                    # seulement le groupe a 3 enfants (roll / jump / standard)
+              e(0x2A1703F5, 'mov')                          # mov w21,w23
+              lab['rdone'] = len(w)
+              w.append(b_(pc(), 0x2FFC50)); m.append('b')
               tbl_i = len(w)
               t1 = [0xFF] * 16
               t2 = [0xFF] * 16
@@ -1122,8 +1173,12 @@ jobs:
                   w.append(struct.unpack('<I', bytes(t4[4 * k_:4 * k_ + 4]))[0]); m.append('data')
               for k_ in range(32):
                   w.append(LMAP.get(k_, 0)); m.append('data')
+              rt_ = [0xFF] * 4
+              for st_, ix_ in RMAP.items():
+                  rt_[st_ - 9] = ix_
+              w.append(struct.unpack('<I', bytes(rt_))[0]); m.append('data')
               for i, which in adrs:
-                  tgt_i = tbl_i + (0 if which == 0 else 12)
+                  tgt_i = tbl_i + {0: 0, 32: 12, 99: 44}[which]
                   w[i] = adr(16, base + 4 * i, base + 4 * tgt_i)
               for i, kind, label in fix:
                   d = (lab[label] if label in lab else done) - i
@@ -1131,6 +1186,7 @@ jobs:
                   elif kind == 'cbz17w': w[i] = 0x34000000 | (d << 5) | 17
                   elif kind == 'cbz9w': w[i] = 0x34000000 | (d << 5) | 9
                   elif kind == 'beq': w[i] = 0x54000000 | (d << 5) | 0
+                  elif kind == 'bne': w[i] = 0x54000000 | (d << 5) | 1
                   elif kind == 'bhs': w[i] = 0x54000000 | (d << 5) | 2
                   else: raise Exception('kind ' + kind)
               return w, m
@@ -1243,6 +1299,12 @@ jobs:
               data[o + 4 * i:o + 4 * i + 4] = struct.pack('<I', x)
           data[ho:ho + 4] = struct.pack('<I', b_(HOOK, rva_ar))
           print('crochet : OK (0x%X -> 0x%X)' % (HOOK, rva_ar))
+          RH = 0x2FFC4C
+          if u32(foff(RH)) != 0xAA0003F5 or u32(foff(RH - 4)) != b_(RH - 4, 0xB0E3E4, True):
+              print('ATTENTION : Randomizer.PerformSelection inattendu a 0x%X : modes Only Impossible non installes' % RH)
+          else:
+              data[foff(RH):foff(RH) + 4] = struct.pack('<I', b_(RH, rva_ar + 4 * RAND_OFF[0]))
+              print('crochet Randomizer : OK (0x%X -> 0x%X)' % (RH, rva_ar + 4 * RAND_OFF[0]))
           with zipfile.ZipFile('patched.ipa', 'w') as zo:
               for item in z.infolist():
                   content = bytes(data) if item.filename == exe_path else z.read(item)
