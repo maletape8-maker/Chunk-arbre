@@ -1,4 +1,4 @@
-name: Training Mode en jeu V3 (Train serre = barriere standard) (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Blindado (Epic seulement), 7=Tunnel)
+name: Training Mode en jeu V4 (Train serre standard + repos 6 s + distance generation) (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Blindado (Epic seulement), 7=Tunnel)
 # A lancer sur l'IPA DEJA patche par ton workflow Blitz / Settings (celui qui a la ligne Training Mode).
 # Etape 1 : prepare le groupe de sections du jeu (bonus_short, bonus_long, short_1_track, combined).
 # Etape 2 : pose le crochet. Etat 1 = Row with Obstacle (1re section du groupe = bonus_short).
@@ -61,7 +61,11 @@ on:
       distance_generation:
         description: "Changement de pattern plus rapide : distance (en unites) a laquelle le jeu genere la piste devant toi. Le jeu utilise 2000. 0 = ne pas toucher. Essaie 600, puis 400 si ca marche (plus petit = changement plus rapide mais la piste apparait plus pres de toi)"
         required: false
-        default: "0"
+        default: "600"
+      diagnostic_randomizer:
+        description: "oui = ecrit dans le log le code du jeu qui tire une barriere au hasard (Randomizer.PerformSelection), pour preparer les modes Only Impossible. Lecture seule"
+        required: false
+        default: "non"
 permissions:
   contents: read
 jobs:
@@ -505,19 +509,10 @@ jobs:
               print('  DIAG impossible :', repr(e_))
           BKT = os.environ.get('BARRIER_KIND_TS', 'standard').strip().lower()
           if BKT in ('standard', 'roll', 'jump'):
-              # la barriere du Train serre pointe vers un groupe qui tire au hasard roll / jump / standard :
-              # on la fait pointer vers le sous-groupe du type voulu (meme methode que alterne_couloirs du TXT)
+              # le groupe pointe par la barriere tire au hasard roll / jump / standard : on ne garde que le type voulu
+              # (meme methode que "barrieres" pour Row with Obstacle : les autres emplacements sont retires du groupe)
               want_ = 'blocker_%s_group_place' % BKT
-              def has_desc(go_, nm_, depth_):
-                  for c_ in children_of(go_):
-                      if name_of(c_) == nm_:
-                          return True
-                      if depth_ > 0 and has_desc(c_, nm_, depth_ - 1):
-                          return True
-                  return False
-              cand_b = []
-              seen_b = set()
-              all_t = []
+              grp_found = {}
               for tn_, o_ in comp_list(read_obj(go_bar)):
                   if tn_ != 'MonoBehaviour':
                       continue
@@ -528,44 +523,37 @@ jobs:
                       if r_ is None or r_.type.name not in ('Transform', 'GameObject'):
                           continue
                       try:
-                          grp_ = r_ if r_.type.name == 'GameObject' else deref(read_obj(r_).m_GameObject)
-                          gname_ = name_of(grp_)
-                          if len(all_t) < 12:
-                              all_t.append('%s "%s"' % (r_.type.name, gname_))
-                          if grp_.path_id == go_bar.path_id or 'blocker' not in gname_.lower():
+                          g_b = r_ if r_.type.name == 'GameObject' else deref(read_obj(r_).m_GameObject)
+                          if g_b.path_id == go_bar.path_id:
                               continue
-                          kids_ = children_of(grp_)
-                          if (o_.path_id, q_) not in seen_b:
-                              seen_b.add((o_.path_id, q_))
-                              print('  barriere Train serre : MB %d offset %d -> %s "%s", enfants %s' % (o_.path_id, q_, r_.type.name, gname_, [name_of(k_) for k_ in kids_][:10]))
-                          subs_ = [k_ for k_ in kids_ if name_of(k_) == want_ or has_desc(k_, want_, 2)]
+                          k_b = children_of(g_b)
+                          if any(name_of(k_) == want_ for k_ in k_b):
+                              grp_found[g_b.path_id] = (g_b, k_b)
                       except SystemExit:
                           raise
                       except Exception:
                           continue
-                      if len(subs_) == 1:
-                          cand_b.append((o_, raw_b, q_, gname_, subs_[0], r_.type.name))
-              if not seen_b:
-                  print('  barriere Train serre : aucune reference vers un groupe "blocker" ; references vues :', all_t)
-              if len(cand_b) == 1:
-                  o_, raw_b, q_, gname_, sub_g, ptype_ = cand_b[0]
-                  tgt_id = transform_of(sub_g).path_id if ptype_ == 'Transform' else sub_g.path_id
-                  new_b = raw_b[:q_ + 4] + struct.pack('<q', tgt_id) + raw_b[q_ + 12:]
-                  if not hasattr(o_, 'set_raw_data'):
-                      die('cette version de UnityPy ne sait pas ecrire les donnees brutes')
-                  o_.set_raw_data(new_b)
+              if len(grp_found) != 1:
+                  print('  ATTENTION : barriere Train serre non restreinte (%d groupe(s) trouve(s))' % len(grp_found))
+              else:
+                  g_b, k_b = list(grp_found.values())[0]
+                  print('  barriere Train serre : groupe "%s", enfants %s -> on ne garde que %s' % (name_of(g_b), [name_of(k_) for k_ in k_b], want_))
+                  keep_b = [k_ for k_ in k_b if name_of(k_) == want_]
+                  if len(keep_b) != 1:
+                      die('groupe "%s" : %d enfant(s) %s (1 attendu)' % (name_of(g_b), len(keep_b), want_))
+                  for k_ in k_b:
+                      if k_.path_id != keep_b[0].path_id:
+                          remove(g_b, k_, '%s > %s' % (name_of(g_b), name_of(k_)))
                   try:
-                      tt_b = sub_g.read_typetree()
+                      tt_b = keep_b[0].read_typetree()
                       if not tt_b.get('m_IsActive', 1):
                           tt_b['m_IsActive'] = 1
-                          sub_g.save_typetree(tt_b)
+                          keep_b[0].save_typetree(tt_b)
+                          print('  (emplacement garde etait inactif : active)')
                   except SystemExit:
                       raise
                   except Exception as e_:
                       print('  (m_IsActive non lu : %r)' % (e_,))
-                  print('  barriere Train serre : groupe "%s" -> sous-groupe "%s" (%s seulement)' % (gname_, name_of(sub_g), BKT))
-              else:
-                  print('  ATTENTION : barriere Train serre non restreinte (%d candidat(s)), elle reste comme dans le jeu' % len(cand_b))
           BK = os.environ.get('BARRIER_KIND', 'tout').strip().lower()
           if BK in ('standard', 'roll', 'jump'):
               # blocker_w_coins_group = sous-groupes (roll / jump / standard) tires au hasard : on ne garde que le type choisi
@@ -863,6 +851,7 @@ jobs:
               print('ATTENTION Pogostick ignore :', e_)
           # Repos : section de secours du jeu (_fallbackSection de DefaultRoute), jouee entre 2 patterns (Row with Obstacle, Train serre)
           rest_item = None
+          REST_NATIVE = 0
           try:
               raw_dr = bytes(mono_of(go_route).get_raw_data())
               f_fb, pid_fb = struct.unpack_from('<iq', raw_dr, 140)
@@ -876,6 +865,13 @@ jobs:
                   raise SystemExit('GameObject de la section de secours introuvable (%d, %d)' % (f_g, pid_g))
               go_fb = r_g
               nm_fb = name_of(go_fb)
+              try:
+                  la_fb, lc_fb = struct.unpack_from('<ii', raw_fb, len(raw_fb) - 8)
+                  print('  section de repos : longueur native lue', la_fb, lc_fb)
+                  if la_fb == lc_fb and 20 <= la_fb <= 5000:
+                      REST_NATIVE = la_fb
+              except Exception:
+                  pass
               ptype_fb = objs[items_s[0][2][1]].type.name
               if ptype_fb == 'MonoBehaviour':
                   pp_fb = (0, pid_fb)
@@ -928,7 +924,17 @@ jobs:
               if 2 in amap: lens[16 + 2] = ext_('ROW_EXTRA')           # longueur de la section de repos apres une Row
               if ls_ and ext_('RACHA_EXTRA') and 4 in smap: lens[16 + 4] = ls_ + ext_('RACHA_EXTRA')
               if lt_ and ext_('TUN_EXTRA'): lens[7] = lt_ + ext_('TUN_EXTRA')
-              if 8 in amap: lens[16 + 8] = ext_('TRAIN_EXTRA')         # longueur de la section de repos apres le Train serre
+              cyc = {}
+              if 8 in amap:
+                  tx_ = ext_('TRAIN_EXTRA')
+                  if REST_NATIVE:
+                      # le repos garde sa longueur d'origine : on en enchaine plusieurs pour atteindre la duree voulue
+                      nrest_ = max(1, int(round(tx_ / float(REST_NATIVE))))
+                      cyc[8] = 1 + nrest_
+                      print('  Train serre : %d repos de %d unites = %d unites (demande : %d)' % (nrest_, REST_NATIVE, nrest_ * REST_NATIVE, tx_))
+                  else:
+                      lens[16 + 8] = tx_
+              open('cyclemap.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(cyc.items())))
               open('lengths.txt', 'w').write(','.join('%d:%d' % kv for kv in sorted(lens.items())))
               print('  longueurs imposees au tirage (index:longueur) :', lens, '(bonus_short=%d, tunnel=%d)' % (ls_, lt_))
               print('  table etat -> index :', smap)
@@ -1027,9 +1033,10 @@ jobs:
               except Exception:
                   return {}
           AMAP = read_map('altmap.txt')
+          CMAP = read_map('cyclemap.txt')
           LMAP = read_map('lengths.txt')
-          print('alternance :', AMAP, ' longueurs :', LMAP)
-          NDATA = 8 + 32       # mots de donnees a la fin du cave : 2 tables de 16 octets + 32 longueurs
+          print('alternance :', AMAP, ' longueurs :', LMAP, ' cycles :', CMAP)
+          NDATA = 12 + 32       # mots de donnees a la fin du cave : 2 tables de 16 octets + 32 longueurs
           def build(base, store_slot, sent, idx, resume, tb=0):
               """override du tirage de section selon l'etat Training (octet bloc+0x20).
               table 1 : etat -> index de la section dans le groupe (0xFF = tirage normal du jeu)
@@ -1065,7 +1072,11 @@ jobs:
               e(cmp32i(11, 0xFF), 'cmp')
               br('beq', 'b.eq', 'cont')
               e(ldrb(9, 15, 0x21), 'ldrb')                  # bascule
-              e(0x5200012C, 'eor')                          # eor w12,w9,#1
+              e(add64(14, 16, 16), 'add')                   # x14 = table des cycles
+              e(ldrb_reg(13, 14, 10), 'ldrb')               # w13 = nombre de positions du cycle (2 = 1re/2e)
+              e(0x1100052C, 'add')                          # add w12,w9,#1
+              e(cmp32r(12, 13), 'cmp')
+              e(0x1A8C23EC, 'csel')                         # csel w12,wzr,w12,hs : retour a 0 en fin de cycle
               e(strb_i(12, 15, 0x21), 'strb')
               br('cbz9w', 'cbz', 'cont')                    # bascule = 0 -> 1re section
               e(0x2A0B03F1, 'mov')                          # mov w17,w11
@@ -1104,10 +1115,15 @@ jobs:
                   w.append(struct.unpack('<I', bytes(t1[4 * k_:4 * k_ + 4]))[0]); m.append('data')
               for k_ in range(4):
                   w.append(struct.unpack('<I', bytes(t2[4 * k_:4 * k_ + 4]))[0]); m.append('data')
+              t4 = [2] * 16
+              for st_, ix_ in CMAP.items():
+                  t4[st_] = ix_
+              for k_ in range(4):
+                  w.append(struct.unpack('<I', bytes(t4[4 * k_:4 * k_ + 4]))[0]); m.append('data')
               for k_ in range(32):
                   w.append(LMAP.get(k_, 0)); m.append('data')
               for i, which in adrs:
-                  tgt_i = tbl_i + (0 if which == 0 else 8)
+                  tgt_i = tbl_i + (0 if which == 0 else 12)
                   w[i] = adr(16, base + 4 * i, base + 4 * tgt_i)
               for i, kind, label in fix:
                   d = (lab[label] if label in lab else done) - i
@@ -1235,6 +1251,44 @@ jobs:
           PYEOF
           python3 tool2.py
           mv patched.ipa FINAL_training.ipa
+      - name: Diagnostic - Randomizer (lecture seule)
+        if: ${{ inputs.diagnostic_randomizer == 'oui' }}
+        run: |
+          cat > dis_rand.py <<'PYEOF'
+          import zipfile, struct, re, plistlib, sys
+          from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+          z = zipfile.ZipFile('FINAL_training.ipa')
+          pn = [n for n in z.namelist() if re.match(r'Payload/[^/]+\.app/Info\.plist$', n)][0]
+          base = pn[:-len('Info.plist')]
+          data = z.read(base + plistlib.loads(z.read(pn))['CFBundleExecutable'])
+          off0 = 0
+          if struct.unpack('>I', data[:4])[0] in (0xCAFEBABE, 0xCAFEBABF):
+              for i in range(struct.unpack('>I', data[4:8])[0]):
+                  cpu, sub, off, size, al = struct.unpack('>IIIII', data[8 + 20 * i:28 + 20 * i])
+                  if cpu == 0x0100000C:
+                      off0 = off
+          ncmds = struct.unpack('<I', data[off0 + 16:off0 + 20])[0]
+          p = off0 + 32
+          segs = []
+          for _ in range(ncmds):
+              cmd, size = struct.unpack('<II', data[p:p + 8])
+              if cmd == 0x19:
+                  nm = data[p + 8:p + 24].split(b'\0')[0].decode()
+                  va, vs, fo, fs = struct.unpack('<QQQQ', data[p + 24:p + 56])
+                  segs.append((nm, va, vs, fo, fs))
+              p += size
+          tb = [s_ for s_ in segs if s_[0] == '__TEXT'][0][1]
+          md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+          for rva, ln, name in ((0x2FFBC4, 0x18C, 'Randomizer.PerformSelection'), (0x2FFBB4, 0x10, 'Randomizer.ctor')):
+              va = tb + rva
+              for nm, v0, vs, fo, fs in segs:
+                  if v0 <= va < v0 + fs:
+                      o = off0 + fo + (va - v0)
+              print('=====', name, hex(rva))
+              for i in md.disasm(data[o:o + ln], rva):
+                  print('0x%X: %s %s' % (i.address, i.mnemonic, i.op_str))
+          PYEOF
+          python3 dis_rand.py
       - name: Etape 3 - distance de generation (changement de pattern plus rapide)
         if: ${{ inputs.distance_generation != '0' }}
         env:
