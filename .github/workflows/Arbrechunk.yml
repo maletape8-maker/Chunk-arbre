@@ -1,4 +1,4 @@
-name: Training Mode en jeu V3 (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Blindado (Epic seulement), 7=Tunnel)
+name: Training Mode en jeu V3 (Train serre = barriere standard) (2=Row with Obstacle, 3=Full Route, 4=Racha Cuca, 5=Blindado (Epic seulement), 7=Tunnel)
 # A lancer sur l'IPA DEJA patche par ton workflow Blitz / Settings (celui qui a la ligne Training Mode).
 # Etape 1 : prepare le groupe de sections du jeu (bonus_short, bonus_long, short_1_track, combined).
 # Etape 2 : pose le crochet. Etat 1 = Row with Obstacle (1re section du groupe = bonus_short).
@@ -19,9 +19,9 @@ on:
         required: false
         default: "240"
       rallonge_row:
-        description: "Repos entre 2 Row with Obstacle (longueur de la section de repos), en unites. 220 = environ 3,7 s, 360 = environ 6 s. 0 = pas de repos"
+        description: "Repos entre 2 Row with Obstacle (longueur de la section de repos), en unites. Vitesse Blitz x1,5 = 90 unites par seconde : 330 = environ 3,7 s, 540 = 6 s. 0 = pas de repos"
         required: false
-        default: "220"
+        default: "330"
       rallonge_racha:
         description: "Racha Cuca : espace apres l'obstacle avant la nouvelle rampe (unites). 60 = environ 1 s"
         required: false
@@ -31,9 +31,9 @@ on:
         required: false
         default: "240"
       rallonge_train_serre:
-        description: "Train serre (French pattern) : repos apres le pattern (longueur de la section de repos), en unites. 360 = environ 6 s. 0 = pas de repos"
+        description: "Train serre (French pattern) : repos apres le pattern (longueur de la section de repos), en unites. Vitesse Blitz x1,5 = 90 unites par seconde : 540 = 6 s. 0 = pas de repos"
         required: false
-        default: "360"
+        default: "540"
       barrieres:
         description: "Barrieres de Row with Obstacle / Racha Cuca : tout = melange du jeu (normal). standard / roll / jump = un seul type (comme groupe_unique_* du TXT)"
         required: false
@@ -42,6 +42,14 @@ on:
         description: "Barriere du Train serre (French pattern) : standard = que la grosse barriere. roll / jump = un seul type. tout = ne pas toucher"
         required: false
         default: "standard"
+      sans_pieces:
+        description: "oui = mode sans pieces : supprime tous les coins (avec leur parent et leur glow) dans tous les chunks de la piste. non = normal"
+        required: false
+        default: "non"
+      diagnostic_coins:
+        description: "oui = affiche dans le log les noms des objets coin / glow du jeu (lecture seule, rien n'est modifie). Sert a preparer le mode sans pieces"
+        required: false
+        default: "non"
       variantes_bonus_long:
         description: "Variante(s) du sol de bonus_long (utilise par Full Route et Blindado). 2 = comme avant. 1,3,4 = pieces comme dans l'ancien pattern train en mouvement"
         required: false
@@ -102,6 +110,8 @@ jobs:
           TUN_EXTRA: ${{ inputs.rallonge_tunnel }}
           TRAIN_EXTRA: ${{ inputs.rallonge_train_serre }}
           BARRIER_KIND: ${{ inputs.barrieres }}
+          DIAG_COINS: ${{ inputs.diagnostic_coins }}
+          NO_COINS: ${{ inputs.sans_pieces }}
           BARRIER_KIND_TS: ${{ inputs.barriere_train_serre }}
           GV_BL: ${{ inputs.variantes_bonus_long }}
           EXTRA_WEIGHT: ${{ inputs.poids_extras }}
@@ -314,6 +324,20 @@ jobs:
                           pass
               die('objet %s introuvable' % name)
           go_route = find_go(9417, 'DefaultRoute')
+          if os.environ.get('DIAG_COINS', 'non').strip().lower() in ('oui', 'true', '1'):
+              cnt_ = {}
+              for pid_g, o_g in objs.items():
+                  if o_g.type.name != 'GameObject':
+                      continue
+                  try:
+                      nm_g = o_g.peek_name()
+                  except Exception:
+                      continue
+                  if 'coin' in nm_g.lower() or 'glow' in nm_g.lower():
+                      cnt_[nm_g] = cnt_.get(nm_g, 0) + 1
+              print('diagnostic coins / glow : %d noms differents' % len(cnt_))
+              for nm_g, c_g in sorted(cnt_.items(), key=lambda kv: -kv[1])[:60]:
+                  print('   %5d x %s' % (c_g, nm_g))
           go_special = find_go(7679, 'route_section_group_default_special')
           go_expert = find_go(0, 'route_section_group_default_expert')
           go_sec_short = find_go(6426, 'routeSection_default_bonus_short')
@@ -326,6 +350,7 @@ jobs:
           MERGE = os.environ.get('MERGE', '0') == '1'
           print('variante : MERGE=%s DELETE=%s' % (MERGE, DELETE))
           pending = {}
+          QUIET_REMOVE = False
           def collect(go_reader, tgt):
               tgt.add(go_reader.path_id)
               for tname, o in comp_list(read_obj(go_reader)):
@@ -334,7 +359,8 @@ jobs:
                   collect(c, tgt)
           def remove(parent, child, label):
               # on detache seulement (les objets restent dans le fichier : plus sur)
-              print('  detache :', label, '(pathID %d)' % child.path_id)
+              if not QUIET_REMOVE:
+                  print('  detache :', label, '(pathID %d)' % child.path_id)
               collect(child, dead if DELETE else gone)
               ptr = transform_of(parent)
               ent = pending.setdefault(ptr.path_id, [ptr, set()])
@@ -448,6 +474,35 @@ jobs:
           except Exception as e_:
               die('rattachement de la barriere impossible (%r)' % (e_,))
           print('  barriere (pathID %d) : 2_tracks_start -> s-b-s-b, x=0 z=0' % go_bar.path_id)
+          # ---- DIAGNOSTIC (lecture seule) : a quoi pointe la barriere du Train serre ----
+          try:
+              print('  DIAG barriere Train serre : arbre de', name_of(go_bar))
+              def show_t(go_, d_=0, maxd_=3):
+                  print('    ' + '  ' * d_ + '- ' + name_of(go_))
+                  if d_ < maxd_:
+                      for c_ in children_of(go_):
+                          show_t(c_, d_ + 1, maxd_)
+              show_t(go_bar)
+              for tn_, o_ in comp_list(read_obj(go_bar)):
+                  if tn_ != 'MonoBehaviour':
+                      continue
+                  raw_d = bytes(o_.get_raw_data())
+                  refs_d = []
+                  for q_ in range(28, len(raw_d) - 11, 4):
+                      f_, pid_ = struct.unpack_from('<iq', raw_d, q_)
+                      r_ = objs.get(pid_) if f_ == 0 else None
+                      if r_ is None or r_.type.name not in ('Transform', 'GameObject'):
+                          continue
+                      try:
+                          g_ = r_ if r_.type.name == 'GameObject' else deref(read_obj(r_).m_GameObject)
+                          refs_d.append((q_, r_.type.name, name_of(g_), [name_of(k_) for k_ in children_of(g_)][:8]))
+                      except Exception:
+                          pass
+                  print('  DIAG MB %d (%d octets), references :' % (o_.path_id, len(raw_d)), refs_d[:12])
+          except SystemExit:
+              raise
+          except Exception as e_:
+              print('  DIAG impossible :', repr(e_))
           BKT = os.environ.get('BARRIER_KIND_TS', 'standard').strip().lower()
           if BKT in ('standard', 'roll', 'jump'):
               # la barriere du Train serre pointe vers un groupe qui tire au hasard roll / jump / standard :
@@ -483,7 +538,7 @@ jobs:
                           if (o_.path_id, q_) not in seen_b:
                               seen_b.add((o_.path_id, q_))
                               print('  barriere Train serre : MB %d offset %d -> %s "%s", enfants %s' % (o_.path_id, q_, r_.type.name, gname_, [name_of(k_) for k_ in kids_][:10]))
-                          subs_ = [k_ for k_ in kids_ if has_desc(k_, want_, 2)]
+                          subs_ = [k_ for k_ in kids_ if name_of(k_) == want_ or has_desc(k_, want_, 2)]
                       except SystemExit:
                           raise
                       except Exception:
@@ -541,6 +596,37 @@ jobs:
           rnd_e = one(go_ch_epic, 'Randomizer', 'epic')
           keep_only(rnd_e, {'roofRun'}, 'epic > Randomizer')
           one(rnd_e, 'roofRun', 'epic > Randomizer')
+          touched_chunks = []
+          if os.environ.get('NO_COINS', 'non').strip().lower() in ('oui', 'true', '1'):
+              print('mode sans pieces : suppression des coins (avec leur glow) dans tous les chunks de la piste')
+              QUIET_REMOVE = True
+              n_coin = [0]
+              touched_ids = set()
+              def coin_walk(go_, root_):
+                  for c_ in children_of(go_):
+                      if c_.path_id in dead or c_.path_id in gone:
+                          continue
+                      nm_c = name_of(c_)
+                      low_c = nm_c.lower()
+                      if low_c.startswith('coin') or 'glow' in low_c:
+                          remove(go_, c_, 'sans pieces')
+                          n_coin[0] += 1
+                          if root_.path_id not in touched_ids:
+                              touched_ids.add(root_.path_id)
+                              touched_chunks.append(root_)
+                      else:
+                          coin_walk(c_, root_)
+              for pid_c, o_c in list(objs.items()):
+                  if o_c.type.name != 'GameObject':
+                      continue
+                  try:
+                      nm_r = o_c.peek_name()
+                  except Exception:
+                      continue
+                  if re.match(r'(?i)route_?chunk', nm_r) and o_c.path_id not in dead and o_c.path_id not in gone:
+                      coin_walk(o_c, o_c)
+              QUIET_REMOVE = False
+              print('  sans pieces : %d objet(s) coin / glow supprime(s) dans %d chunk(s)' % (n_coin[0], len(touched_chunks)))
           flush_detach()
           print('  %d objets detaches au total' % len(gone))
           def set_raw(reader, data):
@@ -602,6 +688,26 @@ jobs:
           new_c = raw_c[:q0] + w_i32(n0 + 1) + raw_c[q0 + 4:q0 + 4 + 12 * n0] + w_pptr((0, new_pid)) + raw_c[q0 + 4 + 12 * n0:]
           set_raw(mb_c, new_c)
           print('  s-b-s-b _trackObjects (%s) : %d -> %d' % (t0, n0, n0 + 1))
+          main_chunks_ = {g_.path_id for g_ in [go_ch_short, go_ch_bl, go_ch_t1, go_ch_cb, go_ch_epic]}
+          for go_tc in touched_chunks:
+              if go_tc.path_id in main_chunks_:
+                  continue
+              n_fix = 0
+              for tn_, o_ in comp_list(read_obj(go_tc)):
+                  if tn_ != 'MonoBehaviour':
+                      continue
+                  raw_t = bytes(o_.get_raw_data())
+                  for _ in range(6):
+                      lst_ = [q_ for q_ in find_track_list(raw_t, ids)
+                              if any(struct.unpack_from('<iq', raw_t, q_ + 4 + 12 * k_)[1] in dead for k_ in range(struct.unpack_from('<i', raw_t, q_)[0]))]
+                      if not lst_:
+                          break
+                      raw_t, a_t, b_t = rewrite_track_list(raw_t, lst_[0], lambda pid: pid not in dead and pid not in gone)
+                      n_fix += 1
+                  if n_fix:
+                      set_raw(o_, raw_t)
+              if n_fix == 0:
+                  print('  ATTENTION : chunk %s : aucune liste _trackObjects a nettoyer' % name_of(go_tc))
           for go_pc in [go_ch_short, go_ch_bl, go_ch_t1, go_ch_cb, go_ch_epic]:
               mb_e = mono_of(go_pc)
               raw_e = mb_e.get_raw_data()
@@ -763,7 +869,12 @@ jobs:
               r_fb = objs.get(pid_fb) if f_fb == 0 else None
               if r_fb is None or r_fb.type.name != 'MonoBehaviour':
                   raise SystemExit('section de secours non trouvee (%d, %d)' % (f_fb, pid_fb))
-              go_fb = deref(read_obj(r_fb).m_GameObject)
+              raw_fb = bytes(r_fb.get_raw_data())
+              f_g, pid_g = struct.unpack_from('<iq', raw_fb, 0)
+              r_g = objs.get(pid_g) if f_g == 0 else None
+              if r_g is None or r_g.type.name != 'GameObject':
+                  raise SystemExit('GameObject de la section de secours introuvable (%d, %d)' % (f_g, pid_g))
+              go_fb = r_g
               nm_fb = name_of(go_fb)
               ptype_fb = objs[items_s[0][2][1]].type.name
               if ptype_fb == 'MonoBehaviour':
